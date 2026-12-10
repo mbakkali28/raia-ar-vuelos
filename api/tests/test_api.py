@@ -149,3 +149,79 @@ def test_cargar_y_entrenar_actualiza_todo(client):
     assert round(client.get("/estat").json()["umbral"], 4) == j["umbral_optimo"]
     assert client.get("/destinos/NYC").status_code == 200
     assert client.post("/grafico", json={"tipo_grafico": "heatmap", "vuelo": AA}).status_code == 200
+
+
+# ---------------- verificador: robustez del estado ----------------
+def test_cargar_fallido_conserva_modelo(client):
+    antes = client.get("/metadata").json()
+    u = client.post("/predecir", json=NYC).json()["umbral"]
+    r = client.post("/cargar_y_entrenar", data={"sample_size": "5000"},
+                    files={"file": ("bad.csv", b"a,b\n1,2\n", "text/csv")})
+    assert r.status_code == 400
+    assert client.post("/cargar_y_entrenar", data={"sample_size": "1"}).status_code == 400
+    assert client.get("/metadata").json() == antes
+    assert client.post("/predecir", json=NYC).json()["umbral"] == u
+
+
+def test_predecir_keys_exactas(client):
+    assert set(client.post("/predecir", json=NYC).json()) == {"prob_premium", "umbral", "clase"}
+    assert set(client.get("/trayectoria/NYC").json()) == {"origen", "destino", "km", "coordinates"}
+
+
+def test_detalle_destino_lee_estado_una_vez(client, monkeypatch):
+    old = api_mod.STATE
+    new = dict(old)
+    new["data"] = old["data"].iloc[::2].reset_index(drop=True)
+
+    class Swap(dict):
+        def __getitem__(self, k):
+            v = dict.__getitem__(self, k)
+            if k == "data":
+                api_mod.STATE = new
+            return v
+
+    monkeypatch.setattr(api_mod, "STATE", Swap(old))
+    assert client.get("/destinos/NYC").status_code == 200
+
+
+def test_reentrenos_solapados_no_pierden_actualizacion(client, monkeypatch):
+    # A (con CSV) construye despacio; B (sin CSV) arranca mientras A construye.
+    # B debe partir de los datos de A, no de los viejos.
+    import threading
+    import pandas as pd
+    original = api_mod.STATE
+    marca_a = pd.DataFrame({"marca": ["A"]})
+    vistos = []
+    a_dentro, soltar_a = threading.Event(), threading.Event()
+
+    monkeypatch.setattr(api_mod, "procesar_csv_bytes", lambda raw: marca_a)
+
+    def lento(data, n):
+        vistos.append(data)
+        if data is marca_a and not a_dentro.is_set():
+            a_dentro.set()
+            soltar_a.wait(10)
+        return {**original, "data": data}
+
+    monkeypatch.setattr(api_mod, "construir_estado", lento)
+    res = {}
+
+    def lanzar(k, **kw):
+        res[k] = client.post("/cargar_y_entrenar", data={"sample_size": "5000"}, **kw).status_code
+
+    ta = threading.Thread(target=lanzar, args=("a",),
+                          kwargs={"files": {"file": ("a.csv", b"x", "text/csv")}})
+    ta.start()
+    assert a_dentro.wait(10)
+    tb = threading.Thread(target=lanzar, args=("b",))
+    tb.start()
+    import time
+    time.sleep(0.3)
+    soltar_a.set()
+    ta.join(15); tb.join(15)
+    try:
+        assert res == {"a": 200, "b": 200}
+        assert vistos[-1] is marca_a          # B reentreno sobre los datos de A
+        assert api_mod.STATE["data"] is marca_a
+    finally:
+        api_mod.STATE = original

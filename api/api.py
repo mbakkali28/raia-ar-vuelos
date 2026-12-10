@@ -194,15 +194,15 @@ RETRAIN_LOCK = threading.Lock()   # un solo reentrenamiento a la vez
 GRAFICO_LOCK = threading.Lock()   # pyplot no es thread-safe
 
 # ------------------------------------------------------------------
-# 3. COORDENADAS DE LOS DESTINOS (destinos.csv: codigo IATA de ciudad -> lat/lon)
+# 3. COORDENADAS DE LOS DESTINOS (datasets/destinos.csv: codigo IATA de ciudad -> lat/lon)
 # ------------------------------------------------------------------
-coords = pd.read_csv(AQUI / "destinos.csv").set_index("iata")
+coords = pd.read_csv(AQUI.parent / "datasets" / "destinos.csv").set_index("iata")
 ORIGEN = {"iata": "MAD", "lat": float(coords.loc["MAD", "lat"]), "lon": float(coords.loc["MAD", "lon"])}
 
 
 def punto_destino(iata: str):
     if iata not in coords.index:
-        raise HTTPException(status_code=404, detail=f"Destino {iata} sin coordenadas en destinos.csv")
+        raise HTTPException(status_code=404, detail=f"Destino {iata} sin coordenadas en datasets/destinos.csv")
     return float(coords.loc[iata, "lat"]), float(coords.loc[iata, "lon"])
 
 
@@ -296,7 +296,8 @@ def destinos():
 @app.get("/destinos/{iata}")
 def detalle_destino(iata: str):
     """Valores tipicos para precargar el formulario de Unity + aerolineas que vuelan alli."""
-    sub = STATE["data"][STATE["data"]["Destination City"] == iata]
+    st = STATE  # una sola lectura: el estado se cambia entero en /cargar_y_entrenar
+    sub = st["data"][st["data"]["Destination City"] == iata]
     if sub.empty:
         raise HTTPException(status_code=404, detail=f"Destino {iata} no existe en MAD17")
     aer = (sub.groupby("Marketing Airline")["Passengers"].sum()
@@ -372,7 +373,7 @@ def borrar_historial():
 
 
 # ------------------------------------------------------------------
-# 6. ENDPOINTS DE ESTRATEGIA 1 (mismas respuestas que estrategia1_FastAPI_cabinclass.py)
+# 6. ENDPOINTS DE ESTRATEGIA 1 (mismas respuestas que el backend original de Estrategia 1 del companero)
 # ------------------------------------------------------------------
 
 @app.get("/quienes_somos")
@@ -427,21 +428,24 @@ async def cargar_y_entrenar(
     sample_size: int = Form(30000),
     file: Optional[UploadFile] = File(None)
 ):
-    global STATE
     raw = await file.read() if file is not None else None
 
     def entrenar() -> dict:
+        global STATE
         with RETRAIN_LOCK:
             # sin CSV subido se reutiliza el dataset actual; el estado nuevo se construye entero
             # y solo entonces se cambia (si falla, el modelo anterior sigue sirviendo)
             data = procesar_csv_bytes(raw) if raw is not None else STATE["data"]
-            return construir_estado(data, None if sample_size <= 0 else sample_size)
+            nuevo = construir_estado(data, None if sample_size <= 0 else sample_size)
+            # intercambio atomico dentro del cerrojo: Unity y Streamlit pasan a ver el modelo y los
+            # codigos nuevos, y un reentrenamiento solapado parte ya de este estado
+            STATE = nuevo
+            return nuevo
 
     try:
         nuevo = await run_in_threadpool(entrenar)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"No se pudo procesar/entrenar: {e}")
-    STATE = nuevo  # intercambio atomico: Unity y Streamlit pasan a ver el modelo y los codigos nuevos
 
     return {
         "mensaje": "Dataset procesado y 7 modelos entrenados correctamente en FastAPI.",
