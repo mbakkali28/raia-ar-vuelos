@@ -6,13 +6,13 @@ Solo para entenderlo (no se entrega, salvo que se decida lo contrario). Para el 
 
 | Fichero | Qué hace |
 |---|---|
-| `api/api.py` | Carga `MAD17.csv`, entrena el Random Forest (Estrategia 1) al arrancar y expone los endpoints para Unity (puerto 8001). Convierte la ciudad en lat/lon con `destinos.csv` y calcula el arco Madrid→destino (círculo máximo). Guarda los vuelos registrados en `api/registro.json` (se crea al registrar; está en `.gitignore`). |
+| `api/api.py` | **Única API** (puerto 8001) para Unity y para el panel. Carga `MAD17.csv`, entrena al arrancar los 7 modelos + validación cruzada (~20 s) y expone los endpoints de Unity y los de Estrategia 1 fusionados, con un estado de modelo compartido (reentrenar desde el panel cambia el modelo de Unity). Convierte la ciudad en lat/lon con `destinos.csv` y calcula el arco Madrid→destino (círculo máximo). Guarda los vuelos registrados en `api/registro.json` (se crea al registrar; está en `.gitignore`). |
 | `api/destinos.csv` | `iata,lat,lon`: MAD + los destinos con coordenadas (295 líneas de datos). Con el MAD17 real, `/destinos` devuelve **292** destinos (97,59 % de los pasajeros); 1724 de los 2016 códigos siguen sin coordenadas. |
-| `streamlit/panel_vuelos.py` | Panel Streamlit propio que consume mi API (mapa, predicción, registro). |
+| `streamlit/panel_vuelos.py` | **Único panel** Streamlit (puerto 8501; `cd streamlit && streamlit run panel_vuelos.py`). Solo habla con la API. Páginas: Quiénes somos, Estadísticas, Control del modelo, Predicción, Vuelos registrados (auto-refresco 3 s, incluye los vuelos de Unity). |
 | `api/faltan_destinos.py` | `python faltan_destinos.py [ruta/MAD17.csv]` (por defecto `datasets/MAD17.csv`): lista los códigos del MAD17 sin coordenadas, ordenados por pasajeros. |
-| `api/requirements.txt` | Se instala una sola vez y sirve para `api/` y `streamlit/`. Dependencias de mi API, mi panel y los ficheros de Xavier (incluye `python-multipart`, `matplotlib`, `seaborn`). |
-| `api/estrategia1_FastAPI_cabinclass.py` | Backend de Xavier (puerto 8000). No se toca; lee `datasets/MAD17.csv`. Mi `api.py` no lo importa ni lo usa: reimplementa el mismo pipeline. |
-| `streamlit/estrategia1_streamlitAPI_cabinclass.py` | Streamlit de Xavier (puerto 8501), llama a su backend. No se toca; solo hace falta para enseñar su parte (gráficos, comparación de modelos). |
+| `api/requirements.txt` | Se instala una sola vez y sirve para `api/` y `streamlit/`. Dependencias de la API y del panel (incluye `python-multipart`, `matplotlib`, `seaborn`). |
+| `api/estrategia1_FastAPI_cabinclass.py` | Backend original de Xavier, **sin modificar**, como origen/referencia de lo fusionado en `api.py`. No hace falta para ejecutar el sistema; `api.py` no lo importa. Aparte, solo para consultarlo: `cd api && uvicorn estrategia1_FastAPI_cabinclass:app --port 8000`. |
+| `streamlit/estrategia1_streamlitAPI_cabinclass.py` | Streamlit original de Xavier, **sin modificar**, referencia. Llama a `http://127.0.0.1:8000` (su backend). No hace falta para el sistema; aparte: `cd streamlit && streamlit run estrategia1_streamlitAPI_cabinclass.py --server.port 8502`. |
 | `datasets/MAD17.csv` | Dataset (224.729 filas, 2017, origen Madrid). Está en `.gitignore`. |
 | `RAIA_target.png` | Imagen del Image Target para imprimir o enseñar en pantalla. |
 | `unity/Assets/Scripts/GeoUtil.cs` | Slippy Map sin `Floor`: lat/lon → posición local en el mapa de 8×8 tiles. |
@@ -23,11 +23,22 @@ Solo para entenderlo (no se entrega, salvo que se decida lo contrario). Para el 
 | `unity/Assets/Editor/CrearEscenaVuelos.cs` | Menús `RAIA > Crear escena vuelos` y `Crear escena vuelos AR`: crean prefabs, escena, UI, referencias y la estructura Vuforia. |
 | `unity/Assets/Resources/TilesMundo/3/` | 64 tiles OSM del mundo a zoom 3. |
 | `unity/` | Proyecto Unity 6 (único): scripts, tiles, escenas `Vuelos` y `VuelosAR`, Vuforia 11.4.4 y JsonNet. Hay que volver a añadirlo en Unity Hub desde esta ruta. |
-| `unity/Assets/Tests/PlayMode/` | Tests de PlayMode que cargan las escenas y las prueban contra la API. |
+| `unity/Assets/Tests/PlayMode/` | Tests de PlayMode (3) que cargan las escenas y las prueban contra la API en 8001. |
+| `api/tests/test_api.py` | 19 tests de pytest de la API con el MAD17 real (`python -m pytest api/tests`). |
+| `streamlit/tests/test_panel.py` | 10 tests `AppTest` del panel; necesitan la API en 8001 (`python -m pytest streamlit/tests`). |
 
-## Endpoints
+## Arquitectura
 
-### Mi API para Unity (`api/api.py`, puerto 8001)
+```
+[Unity App - Android]  ⇄  [API REST - Python]  ⇄  [Streamlit App]
+   HTTP + JSON             api/api.py :8001        panel_vuelos.py :8501
+```
+
+Unity envía datos por HTTP, la API los procesa con el modelo y Streamlit los visualiza y controla el modelo.
+
+## Endpoints (`api/api.py`, puerto 8001)
+
+### Para Unity (sin cambios)
 
 | Método | Ruta | Devuelve |
 |---|---|---|
@@ -37,26 +48,28 @@ Solo para entenderlo (no se entrega, salvo que se decida lo contrario). Para el 
 | GET | `/trayectoria/{iata}?puntos=40` | Puntos `[lon, lat]` del arco Madrid → destino (mismo formato que OpenRouteService) |
 | POST | `/predecir` | Entrada `{destino, aerolinea, escalas, mes, tarifa_base, tasas, pasajeros, cuota_aerolinea}` (los tres últimos opcionales: si faltan, se usan los típicos del destino). Salida `{prob_premium, umbral, clase: "PREMIUM"\|"DISCOUNT_COACH"}` |
 | POST | `/registrar` | Lo mismo que `/predecir` y lo guarda en `registro.json` |
-| GET | `/historial` | Vuelos registrados |
+| GET | `/historial` | Vuelos registrados (los lee también el panel) |
 | DELETE | `/historial` | Borra el historial |
 
 Errores: destino inexistente o sin coordenadas → 404; aerolínea desconocida → 400.
 
-### Backend de los compañeros (`estrategia1_FastAPI_cabinclass.py`, puerto 8000)
+### Fusionados de Estrategia 1 (para el panel)
+
+Misma forma de petición y respuesta que en `api/estrategia1_FastAPI_cabinclass.py`, salvo el nombre de `/predecir_vuelo`.
 
 | Método y ruta | Entrada | Salida |
 |---|---|---|
 | `GET /quienes_somos` | — | `{titulo, subtitulo, que_hacemos, casos_uso:[{titulo, descripcion}], arquitectura}` |
-| `GET /metadata` | — | `{cargado, filas_totales, sample_actual, regiones, aerolineas}` (`cargado:false` si no hay datos) |
-| `POST /cargar_y_entrenar` | `multipart/form-data`: `sample_size` (int; `0` = completo) y `file` (CSV, opcional) | `{mensaje, filas_totales, muestra_entrenada, auc_rf, umbral_optimo, regiones, aerolineas}` |
-| `POST /predecir` | JSON `{base_fare, taxes, stops, passengers, airline_share, region, airline, month}` | `{clasificacion, prediccion_binaria, probabilidad, umbral_optimo, auc_rf, explicacion}` |
+| `GET /metadata` | — | `{cargado, filas_totales, sample_actual, regiones, aerolineas}` |
+| `POST /cargar_y_entrenar` | `multipart/form-data`: `sample_size` (int; `0` = completo) y `file` (CSV, opcional) | `{mensaje, filas_totales, muestra_entrenada, auc_rf, umbral_optimo, regiones, aerolineas}`. Reentrena y cambia el modelo y los códigos de región/aerolínea que usa también `/predecir` (Unity); si falla, 400 y el modelo anterior sigue activo |
+| `POST /predecir_vuelo` | JSON `{base_fare, taxes, stops, passengers, airline_share, region, airline, month}` | `{clasificacion, prediccion_binaria, probabilidad, umbral_optimo, auc_rf, explicacion}`. Es el `POST /predecir` de Xavier, renombrado porque `/predecir` es el de Unity |
 | `POST /grafico` | JSON `{tipo_grafico, vuelo:{...}}` | `{imagen_b64, intro, interpretacion, (tabla), (auc_mean/auc_std/f1_mean/f1_std)}` |
 
-`tipo_grafico` válidos: `roc_sensibilidad`, `comparativa_modelos`, `matriz_importancia`, `heatmap`, `cross_validation`. `clasificacion` es `"CABINA PREMIUM (1)"` o `"DISCOUNT COACH (0)"`. Detalles: entrena 7 modelos al arrancar (`/metadata` no responde hasta acabar), el estado vive en memoria, `region`/`airline` desconocidos se mapean a 0 sin error, sin CORS, sin coordenadas ni registro.
+`tipo_grafico` válidos: `roc_sensibilidad`, `comparativa_modelos`, `matriz_importancia`, `heatmap`, `cross_validation`. `clasificacion` es `"CABINA PREMIUM (1)"` o `"DISCOUNT COACH (0)"`. Detalles: se entrenan 7 modelos al arrancar (~20 s); el estado vive en memoria y es único para todos los endpoints; en `/predecir_vuelo` `region`/`airline` desconocidos se mapean a 0 sin error (en el `/predecir` de Unity, aerolínea desconocida da 400).
 
 ### Modelo común (Estrategia 1)
 
-`Premium_Cabin = Cabin Class != 'Discount Coach'` (target). Variables, en este orden: `Avg. Base Fare(USD)`, `Taxes_USD`, `Num_Stops`, `Passengers`, `Airline Share`, `Region_Code`, `Airline_Code`, `Month` (sin `Cabin Class`, ingresos ni `PPDEW`, para evitar data leakage). Muestra estratificada de 30.000 filas, split 70/30 (`random_state=42`), `StandardScaler`, `RandomForestClassifier(n_estimators=100, criterion='entropy', max_depth=10, random_state=1)` y umbral de Youden. El `MAD17.csv` lleva cada fila entre comillas dobles y decimales con coma; ambas cargas lo limpian igual.
+`Premium_Cabin = Cabin Class != 'Discount Coach'` (target). Variables, en este orden: `Avg. Base Fare(USD)`, `Taxes_USD`, `Num_Stops`, `Passengers`, `Airline Share`, `Region_Code`, `Airline_Code`, `Month` (sin `Cabin Class`, ingresos ni `PPDEW`, para evitar data leakage). Muestra estratificada de 30.000 filas, split 70/30 (`random_state=42`), `StandardScaler`, `RandomForestClassifier(n_estimators=100, criterion='entropy', max_depth=10, random_state=1)` y umbral de Youden. El `MAD17.csv` lleva cada fila entre comillas dobles y decimales con coma; la carga de la API lo limpia.
 
 ## Flujo de una petición (clic en NYC)
 
@@ -68,21 +81,24 @@ Errores: destino inexistente o sin coordenadas → 404; aerolínea desconocida �
 
 ## Pruebas realizadas
 
-**Última sesión (MAD17 real):**
-- Backend de los compañeros: `/metadata` `cargado:true`, 224.729 filas, AUC 0,911, umbral 0,3051.
-- Mi API: `/destinos` → 292 destinos (97,59 % de pasajeros), todos los endpoints OK, ambos servidores a la vez.
+**Tras la fusión (MAD17 real):**
+- `python -m pytest api/tests`: 19 tests, pasan.
+- `python -m pytest streamlit/tests`: 10 tests (`AppTest`), pasan con la API en 8001.
 
-**Pasadas anteriores (MAD17 real, 225 destinos):**
-- 1800 → PREMIUM (0,925), 250 → DISCOUNT_COACH (0,143) para NYC; LON, MIA y BUE también correctos. `/trayectoria/NYC` = 5768 km, 40 puntos. `/registrar` ×2 y `/historial` OK.
-- Panel Streamlit con `AppTest`: sin excepciones.
-- Unity PlayMode (headless, `-runTests -testPlatform PlayMode`): clic en NEW YORK → 5768 km y 40 puntos; 1800 → PREMIUM 92,7 %; 250 → TURISTA 14,9 %; API apagada → mensaje sin excepción; `VuelosAR` carga con `MapaRoot` hijo de `ImageTarget`, sin Main Camera, 64 tiles.
+**Antes de la fusión (MAD17 real, 225 y 292 destinos):**
+- 1800 → PREMIUM (0,925), 250 → DISCOUNT_COACH (0,143) para NYC; LON, MIA y BUE también correctos. `/trayectoria/NYC` = 5768 km, 40 puntos. `/registrar` ×2 y `/historial` OK. `/destinos` → 292 destinos (97,59 % de pasajeros).
+- Backend de los compañeros por separado: `/metadata` `cargado:true`, 224.729 filas, AUC 0,911, umbral 0,3051.
+- Unity PlayMode (3 tests, headless, `-runTests -testPlatform PlayMode`, con 225 destinos): clic en NEW YORK → 5768 km y 40 puntos; 1800 → PREMIUM 92,7 %; 250 → TURISTA 14,9 %; API apagada → mensaje sin excepción; `VuelosAR` carga con `MapaRoot` hijo de `ImageTarget`, sin Main Camera, 64 tiles.
 - Con un CSV sintético se vio además que un destino inexistente da 404, uno sin coordenadas 404 y una aerolínea desconocida 400.
 
 ## Lo que NO está probado
 
-- Tests de PlayMode y compilación de C# **en la última sesión** (editor abierto): no se ejecutaron.
+- **Tests de PlayMode de Unity tras la fusión:** hay que volver a ejecutarlos contra la API fusionada (el C# no se ha modificado, pero no se ha recompilado ni corrido de nuevo).
+- Prueba conjunta a mano con Unity abierto (registrar en Unity y ver el vuelo en el panel) y reentrenar con un CSV distinto del MAD17 y comprobar Unity después: no se ha hecho a mano.
 - Render con cámara (se corrió `-nographics`), clics reales con ratón/táctil, Vuforia con cámara real (falta licencia y aceptar el Developer Agreement), build Android y móvil.
 - Los últimos 67 destinos de `destinos.csv` (`BLL`..`CUC`) tienen coordenadas aproximadas, sin contrastar (ver Referencias).
+- Los comandos para lanzar aparte los ficheros de Xavier (puertos 8000 y 8502) no se han vuelto a probar tras la fusión.
+- **AR Foundation:** el texto del curso la menciona, pero el proyecto usa Vuforia (PDF de la profe). Punto abierto a confirmar con la profe.
 
 ---
 

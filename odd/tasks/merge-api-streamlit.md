@@ -16,8 +16,8 @@ Goal: a single FastAPI (`api/api.py`, port 8001) serving both Unity and one Stre
 ## Tasks
 
 - T1 [S4, S5, S6] merge Xavier backend features into `api/api.py` + tests — route: gentle-ai-worker — commit: 45f65b0 (19 pytest passed)
-- T2 [S1, S2, S3, S7] unified Streamlit panel — route: gentle-ai-worker (after T1) — commit: see next
-- T3 [S8] docs update — route: gentle-ai-worker (after T2) — commit: pending
+- T2 [S1, S2, S3, S7] unified Streamlit panel — route: gentle-ai-worker (after T1) — commit: 719c478 (10 AppTest passed)
+- T3 [S8] docs update — route: gentle-ai-worker (after T2) — commit: NEXT
 
 ## Log
 
