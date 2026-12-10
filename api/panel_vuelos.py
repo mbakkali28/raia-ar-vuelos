@@ -5,7 +5,7 @@ import pandas as pd
 import requests
 import streamlit as st
 
-API = st.sidebar.text_input("URL de la API", "http://127.0.0.1:8000")
+API = st.sidebar.text_input("URL de la API", "http://127.0.0.1:8001")
 st.title("Vuelos desde Madrid - Panel")
 
 try:

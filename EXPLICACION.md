@@ -12,9 +12,9 @@ cd raia-ar-vuelos/api
 python -m venv venv
 source venv/bin/activate            # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-uvicorn api:app --host 0.0.0.0 --port 8000
+uvicorn api:app --host 0.0.0.0 --port 8001
 ```
-Tarda unos segundos en entrenar el Random Forest. Comprueba `http://127.0.0.1:8000/estat` (debe salir `"estat":"ok"`) o `http://127.0.0.1:8000/docs`.
+Tarda unos segundos en entrenar el Random Forest. Comprueba `http://127.0.0.1:8001/estat` (debe salir `"estat":"ok"`) o `http://127.0.0.1:8001/docs`.
 
 **2. Panel Streamlit (terminal 2, opcional)**
 ```
@@ -30,7 +30,7 @@ streamlit run panel_vuelos.py
    - `Assets/Scenes/VuelosAR.unity`: lo mismo con Vuforia (lo que pide la profe). Necesita antes la licencia (ver abajo).
 3. Si las escenas hubieran desaparecido o se quieren regenerar: menú **RAIA > Crear escena vuelos** y **RAIA > Crear escena vuelos AR**.
 
-**4. Móvil (Android):** el móvil y el PC en la misma wifi, puerto 8000 abierto en el firewall, y en el campo "URL API" de la app escribir `http://IP_DEL_PC:8000`. Con `127.0.0.1` el móvil se buscaría a sí mismo.
+**4. Móvil (Android):** el móvil y el PC en la misma wifi, puerto 8001 abierto en el firewall, y en el campo "URL API" de la app escribir `http://IP_DEL_PC:8001`. Con `127.0.0.1` el móvil se buscaría a sí mismo.
 
 ## Lo que tienes que hacer tú
 
@@ -125,4 +125,4 @@ Se ha seguido `FirstARAppStepsToFollowDetailed.pdf` (Universal 3D → importar p
 - Vuforia, al arrancar, dice: *"The Vuforia Developer Agreement needs to be accepted before using Vuforia in an application."* → aceptarlo en la configuración de Vuforia en el Editor.
 - **Licencia:** ARCamera → *Open Vuforia Engine configuration* → *Add license* → pegar la clave (campo `License Key`). No está en ningún fichero.
 - **Detección real** de la imagen con la cámara del ordenador y del móvil, y el aspecto del mapa sobre el target (tamaño, orientación): no se puede comprobar sin licencia ni cámara.
-- Build Android (permiso de cámara, mismo wifi, `http://IP_DEL_PC:8000`).
+- Build Android (permiso de cámara, mismo wifi, `http://IP_DEL_PC:8001`).

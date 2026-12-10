@@ -104,7 +104,7 @@ public static class CrearEscenaVuelos
         Button bRegistrar = Boto(c, tr, "BotoRegistrar", "Registrar", new Vector2(-15, -226));
         Button bHistorial = Boto(c, tr, "BotoHistorial", "Ver historial", new Vector2(-15, -282));
         TMP_InputField inputUrl = Colocar(TMP_DefaultControls.CreateInputField(tr), c, "InputUrlApi", new Vector2(1, 0), new Vector2(-15, 15), new Vector2(290, 36)).GetComponent<TMP_InputField>();
-        inputUrl.placeholder.GetComponent<TMP_Text>().text = "URL API (http://IP:8000)";
+        inputUrl.placeholder.GetComponent<TMP_Text>().text = "URL API (http://IP:8001)";
         inputUrl.text = "";
 
         // 4. Referencies (camps privats [SerializeField]) i OnClick persistents

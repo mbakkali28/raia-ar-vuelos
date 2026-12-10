@@ -17,15 +17,30 @@ Antes de empezar necesitas: Python 3.10 o superior, Unity 6000.x con la plantill
    ```
 3. Arranca la API (tarda unos segundos porque entrena el Random Forest con 30.000 filas, igual que Estrategia 1):
    ```
-   uvicorn api:app --host 0.0.0.0 --port 8000 --reload
+   uvicorn api:app --host 0.0.0.0 --port 8001 --reload
    ```
-4. Abre `http://127.0.0.1:8000/docs`. Prueba `GET /estat` y `GET /destinos`. Si `/destinos` sale vacío, los códigos de ciudad del dataset no coinciden con `destinos.csv`: añade las líneas que falten (`iata,lat,lon`).
+4. Abre `http://127.0.0.1:8001/docs`. Prueba `GET /estat` y `GET /destinos`. Si `/destinos` sale vacío, los códigos de ciudad del dataset no coinciden con `destinos.csv`: añade las líneas que falten (`iata,lat,lon`).
 5. Prueba `POST /predecir` con:
    ```json
    {"destino":"NYC","aerolinea":"IB","escalas":0,"mes":7,"tarifa_base":1800,"tasas":200}
    ```
    Debe devolver `prob_premium`, `umbral` y `clase`.
 6. Arranca el panel (otra terminal, con la API en marcha): `streamlit run panel_vuelos.py`. Registra un par de vuelos: aparecerá `registro.json` junto a `api.py`.
+
+### Puertos: backend de los compañeros (Estrategia 1) y mi API
+
+Pueden correr los tres procesos a la vez, cada uno en su puerto:
+
+| Proceso | Puerto | Comando |
+|---|---|---|
+| Backend de los compañeros (`estrategia1_FastAPI_cabinclass.py`) | **8000** | `uvicorn estrategia1_FastAPI_cabinclass:app --reload --port 8000` (desde la carpeta que contiene `MAD17.csv`) |
+| Streamlit de los compañeros | **8501** | `streamlit run estrategia1_streamlitAPI_cabinclass.py` |
+| Mi API para Unity (`api/api.py`) | **8001** | `uvicorn api:app --host 0.0.0.0 --port 8001 --reload` |
+
+- El backend de los compañeros entrena 7 modelos al arrancar: `/metadata` no responde hasta que termina.
+- Dependencias: `requirements.txt` ya incluye `python-multipart` (obligatorio para el backend de los compañeros, usa `Form` y `UploadFile`), `matplotlib` y `seaborn`.
+- Si arrancas también mi panel (`panel_vuelos.py`) junto al Streamlit de los compañeros, usa otro puerto: `streamlit run panel_vuelos.py --server.port 8502`.
+- **Unity:** la URL por defecto ahora es `http://127.0.0.1:8001`, pero si ya habías guardado una URL (`PlayerPrefs`, clave `api_url`) se conserva la antigua: reescribe el campo "URL API" con el puerto 8001.
 
 ---
 
@@ -90,8 +105,8 @@ La carpeta `unity-proyecto/` es un proyecto Unity 6 (Universal 3D) ya creado con
 
 ### Móvil (Android)
 - *Player Settings > Other Settings > Allow downloads over HTTP = Always allowed* (Unity bloquea `http://` por defecto y la API local no tiene HTTPS).
-- El móvil y el PC en la misma wifi. En la caja "URL API" escribe `http://IP_DEL_PC:8000` (con `ipconfig`). `127.0.0.1` en el móvil sería el propio móvil. Se guarda con `PlayerPrefs`.
-- Permite en el firewall del PC el puerto 8000.
+- El móvil y el PC en la misma wifi. En la caja "URL API" escribe `http://IP_DEL_PC:8001` (con `ipconfig`). `127.0.0.1` en el móvil sería el propio móvil. Se guarda con `PlayerPrefs`.
+- Permite en el firewall del PC el puerto 8001.
 
 ---
 

@@ -6,7 +6,7 @@ using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 
 // Proves de PlayMode sobre l'escena real (Assets/Scenes/Vuelos.unity).
-// Cal l'API en marxa a 127.0.0.1:8000 per a les proves "AmbApi".
+// Cal l'API en marxa a 127.0.0.1:8001 per a les proves "AmbApi".
 public class VuelosPlayTests
 {
     IEnumerator CarregarEscena(string urlApi)
@@ -29,7 +29,7 @@ public class VuelosPlayTests
     [UnityTest]
     public IEnumerator AmbApi_ClicDestino_DibuixaTrajectoria_IPrediu()
     {
-        yield return CarregarEscena("http://127.0.0.1:8000");
+        yield return CarregarEscena("http://127.0.0.1:8001");
         yield return Esperar(() => Text("TextoInfo").text.Contains("destinacions"));
         Debug.Log("INFO: " + Text("TextoInfo").text);
 
@@ -99,7 +99,7 @@ public class VuelosPlayTests
     {
         LogAssert.ignoreFailingMessages = true;   // sense llicencia Vuforia mostra errors d'inicialitzacio (esperat)
         PlayerPrefs.DeleteKey("ultimo_destino");
-        PlayerPrefs.SetString("api_url", "http://127.0.0.1:8000");
+        PlayerPrefs.SetString("api_url", "http://127.0.0.1:8001");
         yield return SceneManager.LoadSceneAsync("VuelosAR", LoadSceneMode.Single);
         yield return null;
         yield return Esperar(() => Text("TextoInfo").text.Contains("destinacions"));

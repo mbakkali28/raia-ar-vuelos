@@ -34,7 +34,7 @@ public class VuelosApi : MonoBehaviour
     void Start()
     {
         // PlayerPrefs: guardem l'URL de l'API (al mobil NO es 127.0.0.1, es la IP del PC)
-        baseUrl = PlayerPrefs.GetString("api_url", "http://127.0.0.1:8000");
+        baseUrl = PlayerPrefs.GetString("api_url", "http://127.0.0.1:8001");
         StartCoroutine(CarregarDestinos());
     }
 
