@@ -107,6 +107,44 @@ public static class CrearEscenaVuelos
         inputUrl.placeholder.GetComponent<TMP_Text>().text = "URL API (http://IP:8001)";
         inputUrl.text = "";
 
+        // Panell de xat amb l'assistent Ollama (POST /xat), a baix a l'esquerra
+        ClientXatApi xat = gestor.AddComponent<ClientXatApi>();
+        GameObject scroll = Colocar(DefaultControls.CreateScrollView(ur), c, "ScrollXat", new Vector2(0, 0), new Vector2(10, 110), new Vector2(420, 220));
+        ScrollRect sr = scroll.GetComponent<ScrollRect>();
+        sr.horizontal = false;
+        if (sr.horizontalScrollbar != null) Object.DestroyImmediate(sr.horizontalScrollbar.gameObject);
+        sr.horizontalScrollbar = null;
+        scroll.GetComponent<Image>().color = new Color(0, 0, 0, 0.55f);
+        RectTransform contingut = sr.content;
+        Object.DestroyImmediate(contingut.GetComponent<Image>());
+        foreach (Transform fill in contingut) Object.DestroyImmediate(fill.gameObject);
+        contingut.anchorMin = new Vector2(0, 1); contingut.anchorMax = new Vector2(1, 1); contingut.pivot = new Vector2(0, 1);
+        contingut.sizeDelta = Vector2.zero;
+        TMP_Text textConversa = Text(contingut, "TextoConversa", "", 16, new Vector2(0, 1), Vector2.zero, Vector2.zero, TextAlignmentOptions.TopLeft);
+        RectTransform rtc = textConversa.rectTransform;
+        rtc.anchorMin = new Vector2(0, 1); rtc.anchorMax = new Vector2(1, 1); rtc.pivot = new Vector2(0, 1);
+        rtc.offsetMin = new Vector2(6, 0); rtc.offsetMax = new Vector2(-6, 0);
+        ContentSizeFitter csf = textConversa.gameObject.AddComponent<ContentSizeFitter>();
+        csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        // el contingut ha de seguir l'alcada del text
+        ContentSizeFitter csfC = contingut.gameObject.AddComponent<ContentSizeFitter>();
+        csfC.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        contingut.gameObject.AddComponent<VerticalLayoutGroup>().childForceExpandHeight = false;
+        TMP_InputField inputXat = Colocar(TMP_DefaultControls.CreateInputField(tr), c, "InputXat", new Vector2(0, 0), new Vector2(10, 66), new Vector2(340, 36)).GetComponent<TMP_InputField>();
+        inputXat.placeholder.GetComponent<TMP_Text>().text = "Pregunta a l'assistent...";
+        GameObject bEnviarGo = Colocar(TMP_DefaultControls.CreateButton(tr), c, "BotoEnviarXat", new Vector2(0, 0), new Vector2(355, 66), new Vector2(85, 36));
+        bEnviarGo.GetComponentInChildren<TMP_Text>().text = "Enviar";
+        GameObject bNovaGo = Colocar(TMP_DefaultControls.CreateButton(tr), c, "BotoNovaConversa", new Vector2(0, 0), new Vector2(10, 338), new Vector2(140, 28));
+        bNovaGo.GetComponentInChildren<TMP_Text>().text = "Nova conversa";
+        bNovaGo.GetComponentInChildren<TMP_Text>().fontSize = 14;
+        xat.campPregunta = inputXat;
+        xat.botoEnviar = bEnviarGo.GetComponent<Button>();
+        xat.botoNovaConversa = bNovaGo.GetComponent<Button>();
+        xat.textConversa = textConversa;
+        xat.textoResultado = textoResultado;
+        UnityEventTools.AddPersistentListener(xat.botoEnviar.onClick, xat.EnviarPregunta);
+        UnityEventTools.AddPersistentListener(xat.botoNovaConversa.onClick, xat.NovaConversa);
+
         // 4. Referencies (camps privats [SerializeField]) i OnClick persistents
         SerializedObject soMapa = new SerializedObject(mapa);
         soMapa.FindProperty("tileMapPrefab").objectReferenceValue = tileMap;

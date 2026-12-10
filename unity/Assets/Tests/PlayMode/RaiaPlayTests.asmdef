@@ -1,6 +1,6 @@
 {
     "name": "RaiaPlayTests",
-    "references": ["UnityEngine.TestRunner", "Unity.TextMeshPro"],
+    "references": ["UnityEngine.TestRunner", "Unity.TextMeshPro", "UnityEngine.UI"],
     "includePlatforms": [],
     "overrideReferences": true,
     "precompiledReferences": ["nunit.framework.dll"],
