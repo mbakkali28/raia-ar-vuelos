@@ -225,3 +225,124 @@ def test_reentrenos_solapados_no_pierden_actualizacion(client, monkeypatch):
         assert api_mod.STATE["data"] is marca_a
     finally:
         api_mod.STATE = original
+
+
+# ---------------- S10: asistente Ollama (POST /xat, codigo de clase xat_ollama) ----------------
+import socket  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+import httpx  # noqa: E402
+from openai import APIError  # noqa: E402
+
+UNITY_XAT = {"missatges": [{"role": "user", "content": "Por que un vuelo a NYC suele ser premium?"}]}
+
+
+class ClienteFalso:
+    """Sustituye al cliente OpenAI del modulo: guarda lo que recibe y devuelve un texto fijo."""
+
+    def __init__(self, texto="Respuesta de prueba", error=None):
+        self.llamadas = []
+        self._texto, self._error = texto, error
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **kw):
+        self.llamadas.append(kw)
+        if self._error:
+            raise self._error
+        msg = SimpleNamespace(content=self._texto)
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+
+@pytest.fixture
+def falso(monkeypatch):
+    f = ClienteFalso()
+    monkeypatch.setattr(api_mod, "client", f)
+    return f
+
+
+def test_xat_devuelve_resposta(client, falso):
+    r = client.post("/xat", json=UNITY_XAT)  # cuerpo exacto que envia ClientXatApi.cs de Unity
+    assert r.status_code == 200
+    assert r.json() == {"resposta": "Respuesta de prueba"}
+    assert falso.llamadas[0]["model"] == api_mod.MODEL
+    assert falso.llamadas[0]["stream"] is False
+
+
+def test_xat_sistema_contiene_auc_y_umbral(client, falso):
+    client.post("/xat", json=UNITY_XAT)
+    msgs = falso.llamadas[0]["messages"]
+    assert msgs[0]["role"] == "system"
+    assert f"{api_mod.STATE['auc_rf']:.3f}" in msgs[0]["content"]
+    assert f"{api_mod.STATE['optimal_threshold']:.3f}" in msgs[0]["content"]
+    assert "Premium" in msgs[0]["content"] and "Discount Coach" in msgs[0]["content"]
+    assert msgs[1:] == UNITY_XAT["missatges"]  # la conversacion va tal cual tras el system
+
+
+def test_xat_con_vuelo_incluye_destino_y_prob(client, falso):
+    r = client.post("/xat", json={**UNITY_XAT, "vuelo": NYC})
+    assert r.status_code == 200
+    esperado = client.post("/predecir", json=NYC).json()
+    sistema = falso.llamadas[0]["messages"][0]["content"]
+    assert "NYC" in sistema
+    assert f"{esperado['prob_premium']:.4f}" in sistema
+    assert esperado["clase"] in sistema
+
+
+def test_xat_sin_vuelo_no_menciona_vuelo_concreto(client, falso):
+    client.post("/xat", json=UNITY_XAT)
+    assert "Vuelo seleccionado" not in falso.llamadas[0]["messages"][0]["content"]
+
+
+def test_xat_vuelo_destino_inexistente_404(client, falso):
+    r = client.post("/xat", json={**UNITY_XAT, "vuelo": {**NYC, "destino": "ZZZ"}})
+    assert r.status_code == 404
+    assert falso.llamadas == []
+
+
+def test_xat_ultimo_mensaje_no_usuario_400(client, falso):
+    cuerpo = {"missatges": [{"role": "user", "content": "hola"}, {"role": "assistant", "content": "hola"}]}
+    r = client.post("/xat", json=cuerpo)
+    assert r.status_code == 400
+    assert "usuario" in r.json()["detail"]
+    assert falso.llamadas == []
+
+
+def test_xat_contenido_vacio_422(client, falso):
+    assert client.post("/xat", json={"missatges": [{"role": "user", "content": ""}]}).status_code == 422
+    assert client.post("/xat", json={"missatges": []}).status_code == 422
+    assert client.post("/xat", json={"missatges": [{"role": "system", "content": "x"}]}).status_code == 422
+    assert falso.llamadas == []
+
+
+def test_xat_solo_espacios_400(client, falso):
+    r = client.post("/xat", json={"missatges": [{"role": "user", "content": "   "}]})
+    assert r.status_code == 400
+    assert falso.llamadas == []
+
+
+def test_xat_apierror_502(client, monkeypatch):
+    err = APIError("boom", httpx.Request("POST", "http://x"), body=None)
+    monkeypatch.setattr(api_mod, "client", ClienteFalso(error=err))
+    r = client.post("/xat", json=UNITY_XAT)
+    assert r.status_code == 502
+    assert "Ollama" in r.json()["detail"] and "boom" not in r.json()["detail"]
+
+
+def test_xat_respuesta_vacia_502(client, monkeypatch):
+    monkeypatch.setattr(api_mod, "client", ClienteFalso(texto="  "))
+    assert client.post("/xat", json=UNITY_XAT).status_code == 502
+
+
+def _ollama_vivo():
+    try:
+        socket.create_connection(("127.0.0.1", 11434), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
+@pytest.mark.skipif(not _ollama_vivo(), reason="Ollama no responde en 127.0.0.1:11434 (ollama serve)")
+def test_xat_ollama_real(client):
+    r = client.post("/xat", json={"missatges": [{"role": "user", "content": "Di hola en una frase corta."}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["resposta"].strip()

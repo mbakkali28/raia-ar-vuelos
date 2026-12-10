@@ -4,6 +4,7 @@
 # Arranque (desde streamlit/):  streamlit run panel_vuelos.py      (puerto por defecto 8501: es el unico panel)
 #   o bien:  cd streamlit && streamlit run panel_vuelos.py --server.port 8501
 import base64
+import time
 
 import pandas as pd
 import requests
@@ -13,7 +14,7 @@ st.set_page_config(page_title="RAIA - Vuelos RA", page_icon="✈️", layout="wi
 
 API = st.sidebar.text_input("URL de la API", "http://127.0.0.1:8001").rstrip("/")
 PAGINA = st.sidebar.radio("Navegación", ["Quiénes somos", "Estadísticas", "Control del modelo",
-                                          "Predicción", "Vuelos registrados"])
+                                          "Predicción", "Vuelos registrados", "Asistente IA"])
 TIPOS_GRAFICO = [
     ("roc_sensibilidad", "Curva ROC y sensibilidad"),
     ("comparativa_modelos", "Comparativa de modelos"),
@@ -153,6 +154,7 @@ elif PAGINA == "Predicción":
     body = {"destino": destino, "aerolinea": aerolinea, "escalas": det["escalas"], "mes": mes,
             "tarifa_base": tarifa, "tasas": det["tasas"], "pasajeros": det["pasajeros"],
             "cuota_aerolinea": det["cuota_aerolinea"]}
+    st.session_state["vuelo_elegido"] = body  # el "Asistente IA" puede adjuntar este vuelo
     c1, c2 = st.columns(2)
     if c1.button("Predecir"):
         r = requests.post(f"{API}/predecir", json=body, timeout=20).json()
@@ -163,7 +165,7 @@ elif PAGINA == "Predicción":
         st.success("Vuelo registrado (aparece en «Vuelos registrados»)")
 
 # ======================================================================
-else:
+elif PAGINA == "Vuelos registrados":
     st.title("Vuelos registrados")
     st.caption(f"Incluye los vuelos enviados desde Unity. Se actualiza solo cada {REFRESCO_S} s.")
 
@@ -188,3 +190,78 @@ else:
         requests.delete(f"{API}/historial", timeout=10).raise_for_status()
         st.success("Historial borrado")
         st.rerun()
+
+# ======================================================================
+else:
+    # Chat con Ollama: mismo patron que xat_ollama/app.py de clase (historial en session_state,
+    # st.chat_message, st.chat_input, spinner, errores 400/422/502 y tiempo de respuesta).
+    st.title("Asistente IA")
+    st.write("Pregunta sobre el modelo, los destinos o los vuelos. Responde un modelo local (Ollama, llama3.2) "
+             "a través de la API (`POST /xat`).")
+
+    # Inicialitzem l'historial només una vegada per sessió.
+    if "historial_ia" not in st.session_state:
+        st.session_state["historial_ia"] = []
+
+    vuelo_elegido = st.session_state.get("vuelo_elegido")
+    adjuntar = st.checkbox(
+        f"Incluir el vuelo elegido en «Predicción» ({vuelo_elegido['destino']}, {vuelo_elegido['aerolinea']})"
+        if vuelo_elegido else "Incluir el vuelo elegido en «Predicción» (primero elige uno en esa página)",
+        key="adjuntar_vuelo", disabled=vuelo_elegido is None)
+
+    # Aquest botó elimina l'historial de la sessió actual.
+    if st.button("Nueva conversación", key="nueva_conversa"):
+        st.session_state["historial_ia"] = []
+
+    # En cada reexecució tornem a mostrar els missatges guardats (no es consulta la API).
+    for missatge in st.session_state["historial_ia"]:
+        with st.chat_message(missatge["role"]):
+            st.write(missatge["content"])
+            if "temps" in missatge:
+                st.caption(f"Tiempo de respuesta: {missatge['temps']:.2f} s")
+
+    text = st.chat_input("Escribe tu mensaje")
+
+    if text:
+        if not text.strip():
+            st.warning("Escribe un mensaje con contenido.")
+        else:
+            nou_missatge = {"role": "user", "content": text}
+            # Llista nova amb l'historial i la pregunta; l'historial guardat no es toca encara.
+            conversa = st.session_state["historial_ia"] + [nou_missatge]
+            # Enviem una còpia de la conversa sense les claus dels temps.
+            conversa_api = [{"role": m["role"], "content": m["content"]} for m in conversa]
+            cuerpo = {"missatges": conversa_api}
+            if adjuntar and vuelo_elegido:
+                cuerpo["vuelo"] = vuelo_elegido
+
+            with st.chat_message("user"):
+                st.write(text)
+
+            try:
+                with st.spinner("El modelo está generando la respuesta..."):
+                    inici = time.perf_counter()
+                    resposta = requests.post(f"{API}/xat", json=cuerpo, timeout=150)
+                    temps = time.perf_counter() - inici
+
+                # Aquests errors del backend inclouen un missatge de text.
+                if resposta.status_code in (400, 404, 502):
+                    st.error(resposta.json()["detail"])
+                elif resposta.status_code == 422:
+                    st.error("La conversación enviada no tiene el formato esperado.")
+                else:
+                    resposta.raise_for_status()
+                    dades = resposta.json()
+                    missatge_assistent = {"role": "assistant", "content": dades["resposta"], "temps": temps}
+                    # Només es guarda si la consulta ha acabat correctament.
+                    st.session_state["historial_ia"] = conversa + [missatge_assistent]
+                    with st.chat_message("assistant"):
+                        st.write(dades["resposta"])
+                        st.caption(f"Tiempo de respuesta: {temps:.2f} s")
+
+            except requests.exceptions.Timeout:
+                st.error("Se ha superado el tiempo de espera de la consulta.")
+            except requests.exceptions.ConnectionError:
+                st.error("No se ha podido conectar con la API. Comprueba que el backend esté en funcionamiento.")
+            except requests.exceptions.RequestException:
+                st.error("Se ha producido un error en la consulta.")

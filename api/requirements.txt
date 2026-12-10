@@ -11,3 +11,4 @@ matplotlib
 seaborn
 pytest
 httpx
+openai

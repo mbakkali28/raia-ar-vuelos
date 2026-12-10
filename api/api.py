@@ -2,6 +2,7 @@
 # API FastAPI para el proyecto RA de vuelos (MAD17 + Random Forest de Estrategia 1)
 # Arranque:  cd api && uvicorn api:app --host 0.0.0.0 --port 8001   (entrena 7 modelos + CV al arrancar: tarda)
 # Incluye los endpoints de Estrategia 1 (quienes_somos, metadata, cargar_y_entrenar, predecir_vuelo, grafico)
+# y el asistente /xat (Ollama, codigo de clase xat_ollama): requiere `ollama serve` y `ollama pull llama3.2`
 # MAD17.csv se busca en datasets/MAD17.csv (o en la variable MAD17_PATH)
 import io
 import json
@@ -12,7 +13,7 @@ import time
 import base64
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 import numpy as np
 import pandas as pd
@@ -21,7 +22,8 @@ matplotlib.use("Agg")  # backend sin ventana grafica para servidor
 import matplotlib.pyplot as plt
 import seaborn as sns
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from openai import OpenAI, APIError
 from starlette.concurrency import run_in_threadpool
 from sklearn.ensemble import AdaBoostClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
@@ -691,3 +693,123 @@ def _generar_grafico(req: GraficoRequest, st: dict):
         }
 
     raise HTTPException(status_code=400, detail="Tipo de gráfico no reconocido.")
+
+
+# ------------------------------------------------------------------
+# 7. ASISTENTE IA (POST /xat) - codigo de clase streamlit/xat_ollama/api.py
+#    Mismo cliente OpenAI apuntando a Ollama, mismos modelos Missatge/EntradaXat, mismas validaciones
+#    y mismo 502. Cambia la instruccion de sistema (la define el backend) y el campo opcional "vuelo".
+# ------------------------------------------------------------------
+
+# El nom ha de coincidir amb un model descarregat a Ollama.
+MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2")
+
+
+client = OpenAI(
+    base_url=os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/v1/"),
+    api_key="ollama",
+    timeout=120.0,
+    max_retries=0
+)
+
+
+class Missatge(BaseModel):
+    # Només acceptem missatges de l'usuari o de l'assistent.
+    role: Literal["user", "assistant"]
+
+    # El contingut ha de ser text i tenir almenys un caràcter.
+    content: str = Field(min_length=1)
+
+
+class EntradaXat(BaseModel):
+    # La petició ha de contenir almenys un missatge.
+    missatges: list[Missatge] = Field(min_length=1)
+
+    # Opcional (no es de la clase): vuelo del que se habla, mismo cuerpo que /predecir.
+    vuelo: Optional[PeticionPrediccion] = None
+
+
+def instruccion_sistema(vuelo: Optional[PeticionPrediccion]) -> str:
+    """Instruccion de sistema con el contexto del proyecto; los numeros salen siempre de STATE."""
+    st = STATE
+    texto = (
+        "Eres el asistente de un proyecto de realidad aumentada y machine learning sobre vuelos con origen en "
+        f"Madrid-Barajas (dataset MAD17, año 2017, {len(st['data']):,} registros). "
+        "El modelo (Random Forest) predice si un billete es de cabina Premium (Business, First o Premium Coach) "
+        "o de Discount Coach, a partir de: " + ", ".join(st["features"]) + ". "
+        f"Rendimiento actual del modelo: AUC = {st['auc_rf']:.3f}; umbral de decisión óptimo (Youden) = "
+        f"{st['optimal_threshold']:.3f} (se clasifica como Premium si la probabilidad lo alcanza). "
+        "Responde en el idioma en el que escribe el usuario, con explicaciones claras y breves. "
+        "Usa solo las cifras de este contexto; si no conoces un dato, dilo y no lo inventes."
+    )
+    if vuelo is not None:
+        r = predecir(vuelo)
+        texto += (
+            f" Vuelo seleccionado: destino {vuelo.destino}, aerolínea {vuelo.aerolinea}, mes {vuelo.mes}, "
+            f"tarifa base {vuelo.tarifa_base} USD, tasas {vuelo.tasas} USD. "
+            f"Predicción del modelo: probabilidad Premium = {r['prob_premium']:.4f}, "
+            f"umbral = {r['umbral']:.4f}, clase = {r['clase']}."
+        )
+    return texto
+
+
+@app.post("/xat")
+def conversar(entrada: EntradaXat):
+    # Rebutgem continguts formats únicament per espais en blanc.
+    for missatge in entrada.missatges:
+        if not missatge.content.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Los mensajes no pueden estar vacíos."
+            )
+
+    # L'últim missatge ha de ser la nova entrada de l'usuari.
+    if entrada.missatges[-1].role != "user":
+        raise HTTPException(
+            status_code=400,
+            detail="El último mensaje debe ser del usuario."
+        )
+
+    # La instrucció inicial la defineix el backend, no la interfície.
+    missatges_model = [
+        {
+            "role": "system",
+            "content": instruccion_sistema(entrada.vuelo)
+        }
+    ]
+
+    # Convertim els objectes de Pydantic en diccionaris
+    # amb l'estructura que espera el client del model.
+    for missatge in entrada.missatges:
+        missatges_model.append(missatge.model_dump())
+
+    try:
+        # Aquesta crida espera la resposta completa del model.
+        # Utilitzem def perquè el client emprat és síncron.
+        resposta_model = client.chat.completions.create(
+            model=MODEL,
+            messages=missatges_model,
+            stream=False
+        )
+
+    except APIError:
+        # No exposem els detalls interns de l'error al client.
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "No se ha podido obtener una respuesta del modelo. "
+                "Comprueba que Ollama esté activo (ollama serve) "
+                "y que el modelo esté descargado (ollama pull llama3.2)."
+            )
+        )
+
+    # Recuperem el text generat.
+    text_resposta = resposta_model.choices[0].message.content
+
+    if not text_resposta or not text_resposta.strip():
+        raise HTTPException(
+            status_code=502,
+            detail="El modelo no ha devuelto una respuesta de texto."
+        )
+
+    return {"resposta": text_resposta}
