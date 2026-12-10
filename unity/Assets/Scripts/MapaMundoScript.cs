@@ -1,6 +1,6 @@
 using UnityEngine;
 
-// Adaptat de MapHandlerS (MapaMetro): carrega els tiles d'Assets/Resources/TilesMundo/3/x-y.png
+// Carrega els tiles d'Assets/Resources/TilesMundo/3/x-y.png
 // i els instancia amb el prefab TileMap. Tots els tiles son fills de "mapaRoot".
 public class MapaMundoScript : MonoBehaviour
 {

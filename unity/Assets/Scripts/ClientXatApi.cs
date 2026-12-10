@@ -34,7 +34,7 @@ public class ErrorAPI
     public string detail;
 }
 
-// Client de l'assistent Ollama (ClientXatAPI.cs de classe, XatIA) adaptat al projecte:
+// Client de l'assistent Ollama:
 // JsonUtility + UnityWebRequest + UploadHandlerRaw + corrutina, igual que el xat de classe.
 // L'URL base es la mateixa que fa servir VuelosApi (PlayerPrefs "api_url").
 public class ClientXatApi : MonoBehaviour
