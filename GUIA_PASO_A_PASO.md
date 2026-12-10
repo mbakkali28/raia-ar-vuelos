@@ -8,8 +8,8 @@ Antes de empezar necesitas: Python 3.10 o superior, Unity 6000.x con la plantill
 
 ## Parte A. API FastAPI + panel Streamlit
 
-1. Estructura del repo: `api/` (mi API), `estrategia1/` (backend y Streamlit de los compañeros), `datasets/` (pon aquí `MAD17.csv`) y `unity/` (proyecto Unity). No hace falta `MAD17_PATH`.
-2. Crea el entorno e instala:
+1. Estructura del repo: `api/` (mi `api.py` + backend de Xavier), `streamlit/` (mi panel + Streamlit de Xavier), `datasets/` (pon aquí `MAD17.csv`) y `unity/` (proyecto Unity). No hace falta `MAD17_PATH`.
+2. Crea el entorno e instala (una sola vez: `api/requirements.txt` sirve para `api/` y `streamlit/`):
    ```
    uv venv -p 3.12 .venv && uv pip install -p .venv -r api/requirements.txt
    source .venv/bin/activate      (en Windows: .venv\Scripts\activate)
@@ -24,21 +24,22 @@ Antes de empezar necesitas: Python 3.10 o superior, Unity 6000.x con la plantill
    {"destino":"NYC","aerolinea":"IB","escalas":0,"mes":7,"tarifa_base":1800,"tasas":200}
    ```
    Debe devolver `prob_premium`, `umbral` y `clase`.
-6. Arranca el panel (otra terminal, con la API en marcha): `cd api && streamlit run panel_vuelos.py`. Registra un par de vuelos: aparecerá `registro.json` junto a `api.py`.
+6. Arranca el panel (otra terminal, con la API en marcha): `cd streamlit && streamlit run panel_vuelos.py --server.port 8502`. Registra un par de vuelos: aparecerá `registro.json` junto a `api.py`.
 
-### Puertos: backend de los compañeros (Estrategia 1) y mi API
+### Puertos: Xavier (Estrategia 1) y mi API
 
-Pueden correr los tres procesos a la vez, cada uno en su puerto:
+Mi `api.py` no importa ni usa los ficheros de Xavier (reimplementa el mismo pipeline); los suyos no se modifican y solo hacen falta para enseñar su parte (gráficos, comparación de modelos). Pueden correr los cuatro procesos a la vez, cada uno en su puerto:
 
 | Proceso | Puerto | Comando |
 |---|---|---|
-| Backend de los compañeros (`estrategia1/estrategia1_FastAPI_cabinclass.py`) | **8000** | `cd estrategia1 && uvicorn estrategia1_FastAPI_cabinclass:app --port 8000` (lee `datasets/MAD17.csv`) |
-| Streamlit de los compañeros | **8501** | `cd estrategia1 && streamlit run estrategia1_streamlitAPI_cabinclass.py` |
+| Backend de Xavier (`api/estrategia1_FastAPI_cabinclass.py`) | **8000** | `cd api && uvicorn estrategia1_FastAPI_cabinclass:app --port 8000` (lee `datasets/MAD17.csv`) |
+| Streamlit de Xavier | **8501** | `cd streamlit && streamlit run estrategia1_streamlitAPI_cabinclass.py` |
 | Mi API para Unity (`api/api.py`) | **8001** | `cd api && uvicorn api:app --host 0.0.0.0 --port 8001 --reload` |
+| Mi panel (`streamlit/panel_vuelos.py`) | **8502** | `cd streamlit && streamlit run panel_vuelos.py --server.port 8502` |
 
 - El backend de los compañeros entrena 7 modelos al arrancar: `/metadata` no responde hasta que termina.
 - Dependencias: `requirements.txt` ya incluye `python-multipart` (obligatorio para el backend de los compañeros, usa `Form` y `UploadFile`), `matplotlib` y `seaborn`.
-- Si arrancas también mi panel (`panel_vuelos.py`) junto al Streamlit de los compañeros, usa otro puerto: `streamlit run panel_vuelos.py --server.port 8502`.
+- Mi panel usa el puerto 8502 para no chocar con el Streamlit de Xavier (8501).
 - **Unity:** la URL por defecto ahora es `http://127.0.0.1:8001`, pero si ya habías guardado una URL (`PlayerPrefs`, clave `api_url`) se conserva la antigua: reescribe el campo "URL API" con el puerto 8001.
 
 ---

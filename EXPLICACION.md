@@ -20,19 +20,20 @@ Lo que aporta esta parte: coordenadas de los destinos, trayectorias, registro de
 
 ## 2. Cómo encaja con Estrategia 1 (dos backends)
 
-Mi API se hizo sin conocer lo que habían subido los compañeros. Reproduce **el mismo pipeline y modelo** (mismas 8 variables, mismo split y semillas, mismo Random Forest, mismo umbral de Youden) pero solo con el RF, y añade lo que necesita Unity: coordenadas, trayectorias de círculo máximo y registro. Como las dos APIs usan `POST /predecir` con cuerpos distintos y ambas ocupaban el puerto 8000, se dejan como **dos procesos independientes** sin tocar los ficheros de los compañeros:
+Mi API se hizo sin conocer lo que habían subido los compañeros. Reproduce **el mismo pipeline y modelo** (mismas 8 variables, mismo split y semillas, mismo Random Forest, mismo umbral de Youden) pero solo con el RF, y añade lo que necesita Unity: coordenadas, trayectorias de círculo máximo y registro. Como las dos APIs usan `POST /predecir` con cuerpos distintos y ambas ocupaban el puerto 8000, se dejan como **dos procesos independientes** sin tocar los ficheros de los compañeros. Mi `api.py` **no importa ni usa** los ficheros de Xavier (reimplementa el mismo pipeline); estos se conservan sin modificar y solo hacen falta para enseñar su parte (gráficos, comparación de modelos). Estructura: `api/` (mi API + backend de Xavier), `streamlit/` (panel mío + Streamlit de Xavier), `datasets/` (`MAD17.csv`) y `unity/`:
 
 | Proceso | Puerto |
 |---|---|
-| Backend de los compañeros (`estrategia1_FastAPI_cabinclass.py`) | 8000 |
-| Streamlit de los compañeros (`estrategia1_streamlitAPI_cabinclass.py`) | 8501 |
+| Backend de Xavier (`api/estrategia1_FastAPI_cabinclass.py`) | 8000 |
+| Streamlit de Xavier (`streamlit/estrategia1_streamlitAPI_cabinclass.py`) | 8501 |
+| Mi panel (`streamlit/panel_vuelos.py`) | 8502 |
 | Mi API para Unity (`api/api.py`) | **8001** |
 
 Unity usa por defecto `http://127.0.0.1:8001`. Diferencias que conviene saber: mis claves van en español (`destino`, `aerolinea`, `tarifa_base`...) y las suyas en inglés (`region`, `airline`, `base_fare`...); yo devuelvo 400 si la aerolínea es desconocida y ellos usan código 0 en silencio; ellos permiten reentrenar con otro CSV y yo cargo una sola vez. Tabla de endpoints de ambos en `DOCUMENTACIO.md`.
 
 ## 3. Qué se ha hecho
 
-- **API** (`api/api.py`, `destinos.csv`, `panel_vuelos.py`, `faltan_destinos.py`): endpoints para Unity y un panel Streamlit propio. Si el cliente no envía pasajeros, cuota o escalas, se usan los valores típicos del destino (con los defectos fijos, NYC a tarifa 250 salía PREMIUM por sesgo, no por el modelo).
+- **API** (`api/api.py`, `destinos.csv`, `faltan_destinos.py`) y panel (`streamlit/panel_vuelos.py`): endpoints para Unity y un panel Streamlit propio. Si el cliente no envía pasajeros, cuota o escalas, se usan los valores típicos del destino (con los defectos fijos, NYC a tarifa 250 salía PREMIUM por sesgo, no por el modelo).
 - **Cobertura de destinos:** el MAD17 tiene 2016 códigos de destino (de aeropuerto, no solo de ciudad). `destinos.csv` tiene ahora **292 destinos (97,59 % de los pasajeros)**; 1724 códigos poco frecuentes siguen sin coordenadas y la API los ignora. Se arregla añadiendo una línea `iata,lat,lon`. Origen de las coordenadas en `DOCUMENTACIO.md`, sección Referencias.
 - **Unity** (`unity/`, Unity 6000.6, plantilla Universal 3D): scripts, tiles, JsonNet, TMP, y el script de editor `CrearEscenaVuelos.cs` (menú **RAIA > Crear escena vuelos** y **Crear escena vuelos AR**) que monta prefabs, escena, UI y referencias. Escenas `Vuelos` (sin RA, para probar) y `VuelosAR`. `activeInputHandler` en "Both" porque la plantilla Unity 6 solo trae el Input System nuevo y `OnMouseDown` necesita el antiguo.
 - **Revisión del C#** por robustez: `TryParse` en la tarifa, protección con desplegable vacío, error de trayectoria visible en la UI, recarga de destinos al cambiar la URL, y el texto de información se compone en un único sitio (`ActualitzarInfo`) porque la respuesta del detalle pisaba el texto de la trayectoria con la API real (más lenta que el CSV sintético).

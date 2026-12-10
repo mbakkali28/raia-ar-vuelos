@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # Panel Streamlit que habla con la API (no entrena nada: lo hace api.py)
-# Arranque:  streamlit run panel_vuelos.py
+# Arranque (desde streamlit/):  streamlit run panel_vuelos.py --server.port 8502
 import pandas as pd
 import requests
 import streamlit as st
