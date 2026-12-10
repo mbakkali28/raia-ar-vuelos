@@ -10,8 +10,6 @@ public static class GeoUtil
     public static int centerTileX = 3;   // tile (3,3) = on cau Madrid al zoom 3
     public static int centerTileY = 3;
 
-    // Adaptat de StopMetroScript.MapLocation/TileToWorldPos/DrawCubeX/DrawCubeY (MapaMetro):
-    // mateixa conversio lon/lat -> posicio local (x - centerTileX, centerTileY - y), sense Floor.
     public static Vector3 LatLonToLocal(double lat, double lon, float z = -0.1f)
     {
         double n = Math.Pow(2.0, zoom);

@@ -31,7 +31,6 @@ public class VuelosApi : MonoBehaviour
     readonly List<GameObject> puntosTrayectoria = new List<GameObject>();
     readonly List<GameObject> destinosCreados = new List<GameObject>();
 
-    // Adaptat de FastApiDemo.Start (classe): llança les corrutines de crida a l'API.
     void Start()
     {
         // PlayerPrefs: guardem l'URL de l'API (al mobil NO es 127.0.0.1, es la IP del PC)
@@ -52,7 +51,6 @@ public class VuelosApi : MonoBehaviour
     }
 
     // ---------- GET /destinos: un prefab per ciutat ----------
-    // Adaptat de GetRequest.cs (classe): UnityWebRequest.Get + JArray/JObject.Parse (Newtonsoft).
     IEnumerator CarregarDestinos()
     {
         using (UnityWebRequest req = UnityWebRequest.Get(baseUrl + "/destinos"))
@@ -82,7 +80,6 @@ public class VuelosApi : MonoBehaviour
     }
 
     // ---------- click en un destino ----------
-    // Adaptat de StopMetroScript.OnMouseDown (MapaMetro): reacciona a la seleccio d'un punt.
     public void SeleccionarDestino(string iata)
     {
         iataSel = iata;
@@ -151,7 +148,6 @@ public class VuelosApi : MonoBehaviour
 
     void NetejarTrajectoria()
     {
-        // Adaptat de MapHandlerS/OpenDataScript (MapaMetro): instancies de prefab gestionades en llista.
         foreach (GameObject g in puntosTrayectoria) Destroy(g);
         puntosTrayectoria.Clear();
     }
@@ -160,7 +156,6 @@ public class VuelosApi : MonoBehaviour
     public void Predir()   { StartCoroutine(EnviarVol("/predecir")); }
     public void Registrar() { StartCoroutine(EnviarVol("/registrar")); }
 
-    // Adaptat de PostRequest.SendPOST (classe): JObject -> UTF8 -> UploadHandlerRaw -> parse de la resposta.
     IEnumerator EnviarVol(string ruta)
     {
         if (iataSel == "" || detalle == null) { textoResultado.text = "Clica primer una ciutat"; yield break; }
