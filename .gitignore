@@ -1,8 +1,9 @@
 api/registro.json
 __pycache__/
-unity-proyecto/Library/
-unity-proyecto/Temp/
-unity-proyecto/Logs/
-unity-proyecto/UserSettings/
-unity-proyecto/obj/
-MAD17.csv
+unity/Library/
+unity/Temp/
+unity/Logs/
+unity/UserSettings/
+unity/obj/
+datasets/MAD17.csv
+.venv/

@@ -9,21 +9,21 @@ Solo para entenderlo (no se entrega, salvo que se decida lo contrario). Para el 
 | `api/api.py` | Carga `MAD17.csv`, entrena el Random Forest (Estrategia 1) al arrancar y expone los endpoints para Unity (puerto 8001). Convierte la ciudad en lat/lon con `destinos.csv` y calcula el arco Madrid→destino (círculo máximo). Guarda los vuelos registrados en `api/registro.json` (se crea al registrar; está en `.gitignore`). |
 | `api/destinos.csv` | `iata,lat,lon`: MAD + los destinos con coordenadas (295 líneas de datos). Con el MAD17 real, `/destinos` devuelve **292** destinos (97,59 % de los pasajeros); 1724 de los 2016 códigos siguen sin coordenadas. |
 | `api/panel_vuelos.py` | Panel Streamlit propio que consume mi API (mapa, predicción, registro). |
-| `api/faltan_destinos.py` | `python faltan_destinos.py ruta/MAD17.csv`: lista los códigos del MAD17 sin coordenadas, ordenados por pasajeros. |
+| `api/faltan_destinos.py` | `python faltan_destinos.py [ruta/MAD17.csv]` (por defecto `datasets/MAD17.csv`): lista los códigos del MAD17 sin coordenadas, ordenados por pasajeros. |
 | `api/requirements.txt` | Dependencias de mi API y de los backends de los compañeros (incluye `python-multipart`, `matplotlib`, `seaborn`). |
-| `estrategia1_FastAPI_cabinclass.py` | Backend de los compañeros (puerto 8000). No se toca. |
-| `estrategia1_streamlitAPI_cabinclass.py` | Streamlit de los compañeros (puerto 8501), llama a su backend. No se toca. |
-| `MAD17.csv` | Dataset (224.729 filas, 2017, origen Madrid). Está en `.gitignore`. |
+| `estrategia1/estrategia1_FastAPI_cabinclass.py` | Backend de los compañeros (puerto 8000). No se toca. |
+| `estrategia1/estrategia1_streamlitAPI_cabinclass.py` | Streamlit de los compañeros (puerto 8501), llama a su backend. No se toca. |
+| `datasets/MAD17.csv` | Dataset (224.729 filas, 2017, origen Madrid). Está en `.gitignore`. |
 | `RAIA_target.png` | Imagen del Image Target para imprimir o enseñar en pantalla. |
-| `unity/Scripts/GeoUtil.cs` | Slippy Map sin `Floor`: lat/lon → posición local en el mapa de 8×8 tiles. |
-| `unity/Scripts/MapaMundoScript.cs` | Instancia los 64 tiles (prefab `TileMap`) con su textura de `Resources`. |
-| `unity/Scripts/DestinoScript.cs` | Prefab clicable de cada ciudad. `OnMouseDown` avisa a `VuelosApi`. |
-| `unity/Scripts/RoutePointScript.cs` | Prefab de cada punto de la trayectoria. |
-| `unity/Scripts/VuelosApi.cs` | Cliente HTTP: carga destinos, detalle, trayectoria, predice, registra y pinta el historial. Guarda URL y último destino en `PlayerPrefs`. |
-| `unity/Editor/CrearEscenaVuelos.cs` | Menús `RAIA > Crear escena vuelos` y `Crear escena vuelos AR`: crean prefabs, escena, UI, referencias y la estructura Vuforia. |
-| `unity/Resources/TilesMundo/3/` | 64 tiles OSM del mundo a zoom 3. |
-| `unity-proyecto/` | Proyecto Unity 6 ya montado (copia de lo anterior más escenas `Vuelos` y `VuelosAR`, Vuforia 11.4.4 y JsonNet). |
-| `unity-proyecto/Assets/Tests/PlayMode/` | Tests de PlayMode que cargan las escenas y las prueban contra la API. |
+| `unity/Assets/Scripts/GeoUtil.cs` | Slippy Map sin `Floor`: lat/lon → posición local en el mapa de 8×8 tiles. |
+| `unity/Assets/Scripts/MapaMundoScript.cs` | Instancia los 64 tiles (prefab `TileMap`) con su textura de `Resources`. |
+| `unity/Assets/Scripts/DestinoScript.cs` | Prefab clicable de cada ciudad. `OnMouseDown` avisa a `VuelosApi`. |
+| `unity/Assets/Scripts/RoutePointScript.cs` | Prefab de cada punto de la trayectoria. |
+| `unity/Assets/Scripts/VuelosApi.cs` | Cliente HTTP: carga destinos, detalle, trayectoria, predice, registra y pinta el historial. Guarda URL y último destino en `PlayerPrefs`. |
+| `unity/Assets/Editor/CrearEscenaVuelos.cs` | Menús `RAIA > Crear escena vuelos` y `Crear escena vuelos AR`: crean prefabs, escena, UI, referencias y la estructura Vuforia. |
+| `unity/Assets/Resources/TilesMundo/3/` | 64 tiles OSM del mundo a zoom 3. |
+| `unity/` | Proyecto Unity 6 (único): scripts, tiles, escenas `Vuelos` y `VuelosAR`, Vuforia 11.4.4 y JsonNet. Hay que volver a añadirlo en Unity Hub desde esta ruta. |
+| `unity/Assets/Tests/PlayMode/` | Tests de PlayMode que cargan las escenas y las prueban contra la API. |
 
 ## Endpoints
 
@@ -95,15 +95,15 @@ Errores: destino inexistente o sin coordenadas → 404; aerolínea desconocida �
 | Qué | Dónde está | De dónde sale |
 |---|---|---|
 | Trayectoria como arco de círculo máximo (interpolación esférica) | `api/api.py`, función `gran_circulo` | Fórmula estándar ("slerp"): https://en.wikipedia.org/wiki/Slerp , "Intermediate points on a great circle" en https://www.movable-type.co.uk/scripts/latlong.html y https://www.edwilliams.org/avform147.htm. Implementada a partir de la fórmula |
-| Latitud continua de Mercator sin `Floor` (mapa mundi) | `unity/Scripts/GeoUtil.cs` | Mismas fórmulas de Slippy Map de la profe sin `Math.Floor`: https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames |
-| Los 64 tiles de zoom 3 | `unity/Resources/TilesMundo/3/` | `tile.openstreetmap.org`. Política y atribución: https://operations.osmfoundation.org/policies/tiles/ (mostrar "© OpenStreetMap contributors") |
+| Latitud continua de Mercator sin `Floor` (mapa mundi) | `unity/Assets/Scripts/GeoUtil.cs` | Mismas fórmulas de Slippy Map de la profe sin `Math.Floor`: https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames |
+| Los 64 tiles de zoom 3 | `unity/Assets/Resources/TilesMundo/3/` | `tile.openstreetmap.org`. Política y atribución: https://operations.osmfoundation.org/policies/tiles/ (mostrar "© OpenStreetMap contributors") |
 | Endpoints con modelo de datos (`BaseModel`, `HTTPException`) | `api/api.py` | https://fastapi.tiangolo.com/tutorial/body/ |
 | `st.map` | `api/panel_vuelos.py` | https://docs.streamlit.io/develop/api-reference/charts/st.map |
-| `FindFirstObjectByType` | `unity/Scripts/DestinoScript.cs` | Unity 6: https://docs.unity3d.com/6000.0/Documentation/ScriptReference/Object.FindFirstObjectByType.html |
-| Script de editor `CrearEscenaVuelos.cs`: `TMP_DefaultControls`, `DefaultControls`, `UnityEventTools.AddPersistentListener`, `PrefabUtility.SaveAsPrefabAsset`, `PlayerSettings.insecureHttpOption` | `unity/Editor/CrearEscenaVuelos.cs` | Scripting API de Unity: https://docs.unity3d.com/6000.0/Documentation/ScriptReference/ (buscar cada clase). Escrito a partir de la documentación |
-| Vuforia Engine 11.4.4 (`com.ptc.vuforia.engine`, ARCamera, ImageTarget) | `unity-proyecto/Packages/com.ptc.vuforia.engine-11.4.4.tgz`, `Assets/Editor/CrearEscenaVuelos.cs` | **Material de la profe**: `add-vuforia-package-11-4-4.unitypackage` y `FirstARAppStepsToFollowDetailed.pdf`. El script que automatiza esos pasos es mío |
-| `RAIA_target.png` | `unity-proyecto/Assets/Targets/`, raíz | Generada con Pillow (formas aleatorias y texto); sustituye al `LogoUPC` del PDF, que no está en el equipo |
-| Tests de PlayMode (`[UnityTest]`, `SceneManager.LoadSceneAsync`) | `unity-proyecto/Assets/Tests/PlayMode/` | https://docs.unity3d.com/Packages/com.unity.test-framework@1.4/manual/index.html |
+| `FindFirstObjectByType` | `unity/Assets/Scripts/DestinoScript.cs` | Unity 6: https://docs.unity3d.com/6000.0/Documentation/ScriptReference/Object.FindFirstObjectByType.html |
+| Script de editor `CrearEscenaVuelos.cs`: `TMP_DefaultControls`, `DefaultControls`, `UnityEventTools.AddPersistentListener`, `PrefabUtility.SaveAsPrefabAsset`, `PlayerSettings.insecureHttpOption` | `unity/Assets/Editor/CrearEscenaVuelos.cs` | Scripting API de Unity: https://docs.unity3d.com/6000.0/Documentation/ScriptReference/ (buscar cada clase). Escrito a partir de la documentación |
+| Vuforia Engine 11.4.4 (`com.ptc.vuforia.engine`, ARCamera, ImageTarget) | `unity/Packages/com.ptc.vuforia.engine-11.4.4.tgz`, `Assets/Editor/CrearEscenaVuelos.cs` | **Material de la profe**: `add-vuforia-package-11-4-4.unitypackage` y `FirstARAppStepsToFollowDetailed.pdf`. El script que automatiza esos pasos es mío |
+| `RAIA_target.png` | `unity/Assets/Targets/`, raíz | Generada con Pillow (formas aleatorias y texto); sustituye al `LogoUPC` del PDF, que no está en el equipo |
+| Tests de PlayMode (`[UnityTest]`, `SceneManager.LoadSceneAsync`) | `unity/Assets/Tests/PlayMode/` | https://docs.unity3d.com/Packages/com.unity.test-framework@1.4/manual/index.html |
 | `faltan_destinos.py` | `api/faltan_destinos.py` | Escrito por mí; misma limpieza del CSV que `api.py` |
 | "Allow downloads over HTTP" (Android) | `GUIA_PASO_A_PASO.md` | https://docs.unity3d.com/6000.0/Documentation/Manual/class-PlayerSettingsAndroid.html |
 

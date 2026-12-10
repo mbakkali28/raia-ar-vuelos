@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 # API FastAPI para el proyecto RA de vuelos (MAD17 + Random Forest de Estrategia 1)
 # Arranque:  uvicorn api:app --host 0.0.0.0 --port 8001 --reload
+# MAD17.csv se busca en datasets/MAD17.csv (o en la variable MAD17_PATH)
 import io
 import json
 import math

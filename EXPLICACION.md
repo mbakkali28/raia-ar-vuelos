@@ -8,7 +8,7 @@ Documentos del proyecto: esta explicación (qué y por qué), `GUIA_PASO_A_PASO.
 
 Se parte de lo que ya estaba hecho en **Estrategia 1** (Drive del grupo, `Proyecto > Estrategia1_CabinClass`):
 
-- `MAD17.csv`: 224.729 filas de vuelos con origen **Madrid** en 2017 (ciudad y región de destino, aerolínea, escalas, mes, pasajeros, tarifa base y total).
+- `datasets/MAD17.csv`: 224.729 filas de vuelos con origen **Madrid** en 2017 (ciudad y región de destino, aerolínea, escalas, mes, pasajeros, tarifa base y total).
 - Un **Random Forest** que predice si un billete es **Cabina Premium** (Business, First, Premium Coach) o **Discount Coach**, con umbral óptimo de Youden.
 - Un panel **Streamlit** y un backend **FastAPI** de los compañeros.
 
@@ -34,13 +34,13 @@ Unity usa por defecto `http://127.0.0.1:8001`. Diferencias que conviene saber: m
 
 - **API** (`api/api.py`, `destinos.csv`, `panel_vuelos.py`, `faltan_destinos.py`): endpoints para Unity y un panel Streamlit propio. Si el cliente no envía pasajeros, cuota o escalas, se usan los valores típicos del destino (con los defectos fijos, NYC a tarifa 250 salía PREMIUM por sesgo, no por el modelo).
 - **Cobertura de destinos:** el MAD17 tiene 2016 códigos de destino (de aeropuerto, no solo de ciudad). `destinos.csv` tiene ahora **292 destinos (97,59 % de los pasajeros)**; 1724 códigos poco frecuentes siguen sin coordenadas y la API los ignora. Se arregla añadiendo una línea `iata,lat,lon`. Origen de las coordenadas en `DOCUMENTACIO.md`, sección Referencias.
-- **Unity** (`unity-proyecto/`, Unity 6000.6, plantilla Universal 3D): scripts, tiles, JsonNet, TMP, y el script de editor `CrearEscenaVuelos.cs` (menú **RAIA > Crear escena vuelos** y **Crear escena vuelos AR**) que monta prefabs, escena, UI y referencias. Escenas `Vuelos` (sin RA, para probar) y `VuelosAR`. `activeInputHandler` en "Both" porque la plantilla Unity 6 solo trae el Input System nuevo y `OnMouseDown` necesita el antiguo.
+- **Unity** (`unity/`, Unity 6000.6, plantilla Universal 3D): scripts, tiles, JsonNet, TMP, y el script de editor `CrearEscenaVuelos.cs` (menú **RAIA > Crear escena vuelos** y **Crear escena vuelos AR**) que monta prefabs, escena, UI y referencias. Escenas `Vuelos` (sin RA, para probar) y `VuelosAR`. `activeInputHandler` en "Both" porque la plantilla Unity 6 solo trae el Input System nuevo y `OnMouseDown` necesita el antiguo.
 - **Revisión del C#** por robustez: `TryParse` en la tarifa, protección con desplegable vacío, error de trayectoria visible en la UI, recarga de destinos al cambiar la URL, y el texto de información se compone en un único sitio (`ActualitzarInfo`) porque la respuesta del detalle pisaba el texto de la trayectoria con la API real (más lenta que el CSV sintético).
 - **Vuforia** (según el PDF *First AR App*): paquete 11.4.4 copiado a `Packages/` y añadido a `manifest.json`; escena `VuelosAR` con ARCamera, ImageTarget (`RAIA_target.png`, generada por mí) y `MapaRoot` hijo del target (rotación X = 90, escala 1/8). Build Settings: `VuelosAR` primero, `Vuelos` segunda.
 
 ## 4. Qué tienes que hacer tú
 
-1. Abrir `unity-proyecto` en Unity y comprobar a mano que la escena se ve bien (UI, esferas, clic con ratón).
+1. Abrir `unity/` en Unity (Unity Hub: Add > project from disk, ruta `unity/`) y comprobar a mano que la escena se ve bien (UI, esferas, clic con ratón).
 2. **Vuforia:** aceptar el *Developer Agreement*; pegar la licencia en ARCamera → *Open Vuforia Engine configuration* → *Add license* (no en ningún fichero); probar con la cámara enseñando `RAIA_target.png` y ajustar escala/rotación de `MapaRoot` si hace falta.
 3. Build Android si se pide (*Allow downloads over HTTP*, ya activado por el script; URL `http://IP_DEL_PC:8001`).
 4. Decidir qué se entrega (por ejemplo, el `.tgz` de Vuforia pesa 138 MB y `MAD17.csv` es de vuestro Drive) y revisar la sección Referencias de `DOCUMENTACIO.md`.

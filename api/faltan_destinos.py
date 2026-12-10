@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # Lista los codigos "Destination City" del MAD17 que NO estan en destinos.csv (mas pasajeros primero).
-# Uso:  python faltan_destinos.py [ruta/MAD17.csv]
+# Uso:  python faltan_destinos.py [ruta/MAD17.csv]   (por defecto ../datasets/MAD17.csv)
 import io
 import sys
 from pathlib import Path
@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 AQUI = Path(__file__).parent
-ruta = sys.argv[1] if len(sys.argv) > 1 else str(AQUI / "MAD17.csv")
+ruta = sys.argv[1] if len(sys.argv) > 1 else str(AQUI.parent / "datasets" / "MAD17.csv")
 with open(ruta, "r", encoding="utf-8", errors="replace") as f:
     lines = f.read().splitlines()
 limpio = [lines[0]] + [l[1:-1].replace('""', '"') if (l.startswith('"') and l.endswith('"')) else l

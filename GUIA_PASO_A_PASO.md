@@ -8,16 +8,15 @@ Antes de empezar necesitas: Python 3.10 o superior, Unity 6000.x con la plantill
 
 ## Parte A. API FastAPI + panel Streamlit
 
-1. Copia la carpeta `api/` donde quieras, y mete `MAD17.csv` dentro (o define la variable `MAD17_PATH` con su ruta).
+1. Estructura del repo: `api/` (mi API), `estrategia1/` (backend y Streamlit de los compañeros), `datasets/` (pon aquí `MAD17.csv`) y `unity/` (proyecto Unity). No hace falta `MAD17_PATH`.
 2. Crea el entorno e instala:
    ```
-   python -m venv venv
-   venv\Scripts\activate          (en Linux/Mac: source venv/bin/activate)
-   pip install -r requirements.txt
+   uv venv -p 3.12 .venv && uv pip install -p .venv -r api/requirements.txt
+   source .venv/bin/activate      (en Windows: .venv\Scripts\activate)
    ```
 3. Arranca la API (tarda unos segundos porque entrena el Random Forest con 30.000 filas, igual que Estrategia 1):
    ```
-   uvicorn api:app --host 0.0.0.0 --port 8001 --reload
+   cd api && uvicorn api:app --host 0.0.0.0 --port 8001 --reload
    ```
 4. Abre `http://127.0.0.1:8001/docs`. Prueba `GET /estat` y `GET /destinos`. Si `/destinos` sale vacío, los códigos de ciudad del dataset no coinciden con `destinos.csv`: añade las líneas que falten (`iata,lat,lon`).
 5. Prueba `POST /predecir` con:
@@ -25,7 +24,7 @@ Antes de empezar necesitas: Python 3.10 o superior, Unity 6000.x con la plantill
    {"destino":"NYC","aerolinea":"IB","escalas":0,"mes":7,"tarifa_base":1800,"tasas":200}
    ```
    Debe devolver `prob_premium`, `umbral` y `clase`.
-6. Arranca el panel (otra terminal, con la API en marcha): `streamlit run panel_vuelos.py`. Registra un par de vuelos: aparecerá `registro.json` junto a `api.py`.
+6. Arranca el panel (otra terminal, con la API en marcha): `cd api && streamlit run panel_vuelos.py`. Registra un par de vuelos: aparecerá `registro.json` junto a `api.py`.
 
 ### Puertos: backend de los compañeros (Estrategia 1) y mi API
 
@@ -33,9 +32,9 @@ Pueden correr los tres procesos a la vez, cada uno en su puerto:
 
 | Proceso | Puerto | Comando |
 |---|---|---|
-| Backend de los compañeros (`estrategia1_FastAPI_cabinclass.py`) | **8000** | `uvicorn estrategia1_FastAPI_cabinclass:app --reload --port 8000` (desde la carpeta que contiene `MAD17.csv`) |
-| Streamlit de los compañeros | **8501** | `streamlit run estrategia1_streamlitAPI_cabinclass.py` |
-| Mi API para Unity (`api/api.py`) | **8001** | `uvicorn api:app --host 0.0.0.0 --port 8001 --reload` |
+| Backend de los compañeros (`estrategia1/estrategia1_FastAPI_cabinclass.py`) | **8000** | `cd estrategia1 && uvicorn estrategia1_FastAPI_cabinclass:app --port 8000` (lee `datasets/MAD17.csv`) |
+| Streamlit de los compañeros | **8501** | `cd estrategia1 && streamlit run estrategia1_streamlitAPI_cabinclass.py` |
+| Mi API para Unity (`api/api.py`) | **8001** | `cd api && uvicorn api:app --host 0.0.0.0 --port 8001 --reload` |
 
 - El backend de los compañeros entrena 7 modelos al arrancar: `/metadata` no responde hasta que termina.
 - Dependencias: `requirements.txt` ya incluye `python-multipart` (obligatorio para el backend de los compañeros, usa `Form` y `UploadFile`), `matplotlib` y `seaborn`.
@@ -48,14 +47,14 @@ Pueden correr los tres procesos a la vez, cada uno en su puerto:
 
 ### B0. Atajo: proyecto ya montado
 
-La carpeta `unity-proyecto/` es un proyecto Unity 6 (Universal 3D) ya creado con `JsonNet`, los scripts, los tiles, TextMeshPro y la escena `Assets/Scenes/Vuelos.unity` generada por `Assets/Editor/CrearEscenaVuelos.cs`. Ábrelo con Unity Hub (6000.x), arranca la API y pulsa Play. Si prefieres montarlo tú, o recrear la escena en un proyecto vacío: copia `unity/Scripts`, `unity/Resources` y `unity/Editor` a `Assets/`, importa JsonNet y los TMP Essentials y ejecuta el menú **RAIA > Crear escena vuelos**. Lo que sigue (B1-B3) es lo mismo hecho a mano.
+La carpeta `unity/` es un proyecto Unity 6 (Universal 3D) ya creado con `JsonNet`, los scripts, los tiles, TextMeshPro y la escena `Assets/Scenes/Vuelos.unity` generada por `Assets/Editor/CrearEscenaVuelos.cs`. Ábrelo con Unity Hub (6000.x; si lo tenías añadido con la ruta antigua `unity/`, quítalo y vuelve a añadirlo desde `unity/`), arranca la API y pulsa Play. Si prefieres montarlo tú, o recrear la escena en un proyecto vacío: copia `unity/Assets/Scripts`, `unity/Assets/Resources` y `unity/Assets/Editor` a `Assets/`, importa JsonNet y los TMP Essentials y ejecuta el menú **RAIA > Crear escena vuelos**. Lo que sigue (B1-B3) es lo mismo hecho a mano.
 
 ### B1. Proyecto y paquetes
 1. Proyecto nuevo con **Universal 3D**.
 2. `Assets > Import Package > Custom Package` y elige `JsonNet.9.0.1.unitypackage` (Newtonsoft).
 3. Importa `MapaMetro.unitypackage` **solo para sacar el prefab `TileMap`**: en la ventana de importación deja marcado solo `Prefabs2/TileMap.prefab` y `Materials2`. Renombra la carpeta `Prefabs2` a `Prefabs`.
    *Alternativa sin el paquete:* crea un Quad, ponle un material con shader `Unlit/Texture` y guárdalo como prefab `TileMap`.
-4. Copia a `Assets/` los 5 scripts de `unity/Scripts/` y la carpeta `unity/Resources/` (queda `Assets/Resources/TilesMundo/3/0-0.png` ... `7-7.png`). **Tiene que llamarse exactamente `Resources`**, porque `Resources.Load` solo lee de ahí.
+4. Copia a `Assets/` los 5 scripts de `unity/Assets/Scripts/` y la carpeta `unity/Assets/Resources/` (queda `Assets/Resources/TilesMundo/3/0-0.png` ... `7-7.png`). **Tiene que llamarse exactamente `Resources`**, porque `Resources.Load` solo lee de ahí.
 
 ### B2. Prefabs
 1. **Destino**: `GameObject > 3D Object > Sphere`. Escala `0.12`. Déjale el Collider (lo necesita `OnMouseDown`). Añade `DestinoScript`. Material de color visible. Arrástralo a `Prefabs` y bórralo de la escena.
@@ -86,7 +85,7 @@ La carpeta `unity-proyecto/` es un proyecto Unity 6 (Universal 3D) ya creado con
 
 ## Parte C. RA con Vuforia
 
-**Atajo (ya hecho en `unity-proyecto/`):** el paquete Vuforia 11.4.4 está instalado y la escena `Assets/Scenes/VuelosAR.unity` (menú **RAIA > Crear escena vuelos AR**) tiene el ARCamera, el ImageTarget con `RAIA_target.png`, y `MapaRoot` como hijo del target (rotación X = 90, escala 1/8). Te falta solo:
+**Atajo (ya hecho en `unity/`):** el paquete Vuforia 11.4.4 está instalado y la escena `Assets/Scenes/VuelosAR.unity` (menú **RAIA > Crear escena vuelos AR**) tiene el ARCamera, el ImageTarget con `RAIA_target.png`, y `MapaRoot` como hijo del target (rotación X = 90, escala 1/8). Te falta solo:
 
 1. Aceptar el *Vuforia Developer Agreement* (Vuforia te lo pide al hacer Play).
 2. ARCamera → *Open Vuforia Engine configuration* → *Add license* → copiar la licencia del portal (https://developer.vuforia.com/develop/licenses) y pegarla. **No la escribas en ningún fichero que se entregue.**
