@@ -7,6 +7,8 @@ public class MapaMundoScript : MonoBehaviour
     [SerializeField] GameObject tileMapPrefab;
     [SerializeField] Transform mapaRoot;
 
+    // Adaptat de MapHandlerS.Start/LoadRowFromFile (MapaMetro): Instantiate(tileMapPrefab),
+    // posicio (x - centerTileX, centerTileY - y) i textura amb Resources.Load<Texture2D>.
     void Start()
     {
         int n = 1 << GeoUtil.zoom;   // 8 tiles per costat
