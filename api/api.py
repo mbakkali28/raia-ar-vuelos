@@ -198,7 +198,21 @@ GRAFICO_LOCK = threading.Lock()   # pyplot no es thread-safe
 # ------------------------------------------------------------------
 # 3. COORDENADAS DE LOS DESTINOS (datasets/destinos.csv: codigo IATA de ciudad -> lat/lon)
 # ------------------------------------------------------------------
-coords = pd.read_csv(AQUI.parent / "datasets" / "destinos.csv").set_index("iata")
+# datasets/destinos_ollama.csv (opcional, lo genera geo_ollama.py) completa los codigos que faltan; destinos.csv siempre gana.
+RUTA_DESTINOS = AQUI.parent / "datasets" / "destinos.csv"
+RUTA_DESTINOS_OLLAMA = AQUI.parent / "datasets" / "destinos_ollama.csv"
+
+
+def cargar_coords(ruta_csv: Path, ruta_ollama: Path) -> pd.DataFrame:
+    """iata -> lat, lon, fuente ("csv" u "ollama"). Las coordenadas de Ollama nunca pisan a destinos.csv."""
+    base = pd.read_csv(ruta_csv)[["iata", "lat", "lon"]].assign(fuente="csv")
+    if Path(ruta_ollama).exists():
+        extra = pd.read_csv(ruta_ollama)[["iata", "lat", "lon"]].assign(fuente="ollama")
+        base = pd.concat([base, extra[~extra["iata"].isin(base["iata"])]], ignore_index=True)
+    return base.drop_duplicates("iata").set_index("iata")
+
+
+coords = cargar_coords(RUTA_DESTINOS, RUTA_DESTINOS_OLLAMA)
 ORIGEN = {"iata": "MAD", "lat": float(coords.loc["MAD", "lat"]), "lon": float(coords.loc["MAD", "lon"])}
 
 
@@ -291,6 +305,7 @@ def destinos():
             "lon": float(coords.loc[iata, "lon"]),
             "pasajeros": float(sub["Passengers"].sum()),
             "pct_premium": round(float(sub["Premium_Cabin"].mean()) * 100, 1),
+            "fuente": str(coords.loc[iata, "fuente"]),
         })
     return res
 
@@ -313,6 +328,7 @@ def detalle_destino(iata: str):
         "pasajeros": round(float(sub["Passengers"].median()), 1),
         "cuota_aerolinea": round(float(sub["Airline Share"].median()), 1),
         "escalas": int(sub["Num_Stops"].mode().iloc[0]),
+        "fuente": str(coords.loc[iata, "fuente"]) if iata in coords.index else "csv",
     }
 
 
@@ -735,6 +751,7 @@ def instruccion_sistema(vuelo: Optional[PeticionPrediccion]) -> str:
     texto = (
         "Eres el asistente de un proyecto de realidad aumentada y machine learning sobre vuelos con origen en "
         f"Madrid-Barajas (dataset MAD17, año 2017, {len(st['data']):,} registros). "
+        "TODOS los vuelos salen de Madrid (MAD); ninguno tiene origen en otra ciudad, el resto de ciudades son destinos. "
         "El modelo (Random Forest) predice si un billete es de cabina Premium (Business, First o Premium Coach) "
         "o de Discount Coach, a partir de: " + ", ".join(st["features"]) + ". "
         f"Rendimiento actual del modelo: AUC = {st['auc_rf']:.3f}; umbral de decisión óptimo (Youden) = "
@@ -744,6 +761,12 @@ def instruccion_sistema(vuelo: Optional[PeticionPrediccion]) -> str:
     )
     if vuelo is not None:
         r = predecir(vuelo)
+        sub = st["data"][st["data"]["Destination City"] == vuelo.destino]
+        texto += (
+            f" Datos reales del destino {vuelo.destino} (MAD17): {sub['Passengers'].sum():,.0f} pasajeros, "
+            f"{sub['Premium_Cabin'].mean() * 100:.1f}% en cabina Premium, tarifa base típica "
+            f"{sub['Avg. Base Fare(USD)'].median():.0f} USD."
+        )
         texto += (
             f" Vuelo seleccionado: destino {vuelo.destino}, aerolínea {vuelo.aerolinea}, mes {vuelo.mes}, "
             f"tarifa base {vuelo.tarifa_base} USD, tasas {vuelo.tasas} USD. "

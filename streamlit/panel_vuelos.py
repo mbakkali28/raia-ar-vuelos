@@ -143,7 +143,7 @@ elif PAGINA == "Predicción":
     df = pd.DataFrame(get("/destinos"))
     st.subheader("Destinos del dataset MAD17")
     st.map(df[["lat", "lon"]])
-    st.dataframe(df[["iata", "ciudad", "pais", "region", "pasajeros", "pct_premium"]], width="stretch")
+    st.dataframe(df[["iata", "ciudad", "pais", "region", "pasajeros", "pct_premium", "fuente"]], width="stretch")
 
     st.subheader("Predecir y registrar un vuelo")
     destino = st.selectbox("Destino", df["iata"].tolist())

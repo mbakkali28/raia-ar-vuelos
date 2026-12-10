@@ -346,3 +346,46 @@ def test_xat_ollama_real(client):
     r = client.post("/xat", json={"missatges": [{"role": "user", "content": "Di hola en una frase corta."}]})
     assert r.status_code == 200, r.text
     assert r.json()["resposta"].strip()
+
+
+# ---------------- S11: destinos con coordenadas de Ollama (fuente) ----------------
+def _csv_ollama(tmp_path, filas):
+    p = tmp_path / "destinos_ollama.csv"
+    p.write_text("iata,lat,lon,fuente\n" + "".join(f"{i},{a},{o},ollama\n" for i, a, o in filas), encoding="utf-8")
+    return p
+
+
+def test_cargar_coords_ollama_no_pisa_csv(tmp_path):
+    ruta = _csv_ollama(tmp_path, [("NYC", 1.0, 2.0), ("ZZZ", 10.5, 20.5)])
+    c = api_mod.cargar_coords(api_mod.RUTA_DESTINOS, ruta)
+    assert c.loc["NYC", "fuente"] == "csv"
+    assert c.loc["NYC", "lat"] == api_mod.coords.loc["NYC", "lat"]  # gana destinos.csv
+    assert c.loc["ZZZ", "fuente"] == "ollama" and c.loc["ZZZ", "lat"] == 10.5
+
+
+def test_cargar_coords_sin_fichero_ollama(tmp_path):
+    c = api_mod.cargar_coords(api_mod.RUTA_DESTINOS, tmp_path / "no_existe.csv")
+    assert set(c["fuente"]) == {"csv"}
+
+
+def test_destinos_expone_fuente_y_claves_previas(client, monkeypatch, tmp_path):
+    # un destino de MAD17 que no esta en destinos.csv pasa a salir con fuente=ollama
+    d = api_mod.STATE["data"]
+    falta = [i for i in d["Destination City"].unique() if i not in api_mod.coords.index][0]
+    ruta = _csv_ollama(tmp_path, [(falta, 12.5, 34.5)])
+    monkeypatch.setattr(api_mod, "coords", api_mod.cargar_coords(api_mod.RUTA_DESTINOS, ruta))
+    items = {x["iata"]: x for x in client.get("/destinos").json()}
+    assert items[falta]["fuente"] == "ollama" and items[falta]["lat"] == 12.5
+    nyc = items["NYC"]
+    assert nyc["fuente"] == "csv"
+    assert set(nyc) == {"iata", "ciudad", "pais", "region", "lat", "lon", "pasajeros", "pct_premium", "fuente"}
+    assert client.get(f"/destinos/{falta}").json()["fuente"] == "ollama"
+    assert client.get("/destinos/NYC").json()["fuente"] == "csv"
+
+
+def test_xat_sistema_madrid_y_estadisticas_destino(client, falso):
+    client.post("/xat", json={**UNITY_XAT, "vuelo": NYC})
+    s = falso.llamadas[0]["messages"][0]["content"]
+    assert "Madrid (MAD)" in s and "todos los vuelos" in s.lower()
+    sub = api_mod.STATE["data"][api_mod.STATE["data"]["Destination City"] == "NYC"]
+    assert f"{sub['Premium_Cabin'].mean() * 100:.1f}%" in s
