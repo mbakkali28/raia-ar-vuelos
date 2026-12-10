@@ -109,25 +109,41 @@ def construir_estado(data: pd.DataFrame, sample_size: Optional[int]) -> dict:
     rf.fit(X_train_s, y_train)
     t_train_rf = time.time() - t0_rf
     y_prob_rf = rf.predict_proba(X_test_s)[:, 1]
-    fpr, tpr, thr = roc_curve(y_test, y_prob_rf)
-    auc_rf = float(roc_auc_score(y_test, y_prob_rf))
-    idx_opt = int(np.argmax(tpr - fpr))
-    umbral = float(thr[idx_opt])
-    idx_05 = int(np.argmin(np.abs(thr - 0.5)))
 
-    modelos = [
-        ("Logistic Regression", LogisticRegression(max_iter=1000)),
-        ("Naive Bayes", GaussianNB()),
-        ("k-NN (k=5)", KNeighborsClassifier(metric="euclidean", n_neighbors=5)),
-        ("Decision Tree", DecisionTreeClassifier(criterion="entropy", max_depth=8, random_state=1)),
-        ("AdaBoost", AdaBoostClassifier(
+    # ROC curve
+    fpr, tpr, thresholds = roc_curve(y_test, y_prob_rf)
+
+    # AUC
+    auc = roc_auc_score(y_test, y_prob_rf)
+    auc_rf = float(auc)
+
+    # Current threshold (0.5)
+    idx_05 = int(np.argmin(np.abs(thresholds - 0.5)))
+
+    # Optimal threshold (Youden index)
+    youden_index = tpr - fpr
+    optimal_idx = int(np.argmax(youden_index))
+    umbral = float(thresholds[optimal_idx])
+    idx_opt = optimal_idx
+
+    names = ["Logistic Regression", "Naive Bayes", "k-NN (k=5)", "Decision Tree",
+             "AdaBoost", "Neural Net (MLP)", "Random Forest"]
+
+    classifiers = [
+        LogisticRegression(max_iter=1000),
+        GaussianNB(),
+        KNeighborsClassifier(metric="euclidean", n_neighbors=5),
+        DecisionTreeClassifier(criterion="entropy", max_depth=8, random_state=1),
+        AdaBoostClassifier(
             estimator=DecisionTreeClassifier(max_depth=1, random_state=1),
-            n_estimators=100, learning_rate=0.5, random_state=1)),
-        ("Neural Net (MLP)", MLPClassifier(alpha=1, max_iter=300, random_state=1)),
-        ("Random Forest", rf),
-    ]
+            n_estimators=100, learning_rate=0.5, random_state=1),
+        MLPClassifier(alpha=1, max_iter=300, random_state=1),
+        rf]
+
     resultados = []
-    for nombre, clf in modelos:
+    # iterate over classifiers
+    for name, clf in zip(names, classifiers):
+        nombre = name
         if nombre != "Random Forest":
             t0 = time.time()
             clf.fit(X_train_s, y_train)
@@ -655,7 +671,8 @@ def _generar_grafico(req: GraficoRequest, st: dict):
 
     elif tipo == "heatmap":
         cols_corr = st["features"] + [st["target"]]
-        data_corr = st["data"][cols_corr].corr()
+        df_numeric = st["data"][cols_corr].select_dtypes(include=[np.number])
+        data_corr = df_numeric.corr()
         fig, ax = plt.subplots(figsize=(10, 7))
         sns.heatmap(data_corr, annot=True, fmt=".2f", cmap="coolwarm", vmin=-1, vmax=1, ax=ax)
         ax.set_title("Matriz de Correlación - Estrategia 1 (MAD17)")
