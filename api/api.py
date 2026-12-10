@@ -1,23 +1,38 @@
 # -*- coding: utf-8 -*-
 # API FastAPI para el proyecto RA de vuelos (MAD17 + Random Forest de Estrategia 1)
-# Arranque:  uvicorn api:app --host 0.0.0.0 --port 8001 --reload
+# Arranque:  cd api && uvicorn api:app --host 0.0.0.0 --port 8001   (entrena 7 modelos + CV al arrancar: tarda)
+# Incluye los endpoints de Estrategia 1 (quienes_somos, metadata, cargar_y_entrenar, predecir_vuelo, grafico)
 # MAD17.csv se busca en datasets/MAD17.csv (o en la variable MAD17_PATH)
 import io
 import json
 import math
 import os
+import threading
+import time
+import base64
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException
+import matplotlib
+matplotlib.use("Agg")  # backend sin ventana grafica para servidor
+import matplotlib.pyplot as plt
+import seaborn as sns
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import roc_curve
-from sklearn.model_selection import train_test_split
+from starlette.concurrency import run_in_threadpool
+from sklearn.ensemble import AdaBoostClassifier, RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import (accuracy_score, confusion_matrix, ConfusionMatrixDisplay, f1_score,
+                             precision_score, recall_score, roc_auc_score, roc_curve)
+from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
+from sklearn.naive_bayes import GaussianNB
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.neural_network import MLPClassifier
 from sklearn.preprocessing import StandardScaler
+from sklearn.tree import DecisionTreeClassifier
 
 AQUI = Path(__file__).parent
 SAMPLE_SIZE = 30000                      # igual que Estrategia 1 (None = dataset completo)
@@ -42,9 +57,9 @@ def buscar_csv() -> Path:
     raise FileNotFoundError("No encuentro MAD17.csv (usa la variable MAD17_PATH)")
 
 
-def cargar_datos() -> pd.DataFrame:
-    with open(buscar_csv(), "r", encoding="utf-8", errors="replace") as f:
-        lines = f.read().splitlines()
+def procesar_csv_bytes(raw: bytes) -> pd.DataFrame:
+    """Limpia el CSV (bytes) y anade Premium_Cabin, Num_Stops, Taxes_USD, Region_Code y Airline_Code."""
+    lines = raw.decode("utf-8", errors="replace").splitlines()
     cleaned = [lines[0]] + [
         l[1:-1].replace('""', '"') if (l.startswith('"') and l.endswith('"')) else l
         for l in lines[1:]
@@ -56,36 +71,127 @@ def cargar_datos() -> pd.DataFrame:
     stops_map = {"NON-STOP": 0, "ONE-STOP": 1, "TWO-STOP": 2, "THREE-STOP": 3}
     data["Num_Stops"] = data["Itinerary"].map(stops_map)
     data["Taxes_USD"] = data["Avg. Total Fare(USD)"] - data["Avg. Base Fare(USD)"]
-    return data.dropna(subset=["Num_Stops"])
+    data = data.dropna(subset=["Num_Stops"]).copy()
+    region_cat = data["Destination Region Name"].astype("category")
+    airline_cat = data["Marketing Airline"].astype("category")
+    data["Region_Code"] = region_cat.cat.codes
+    data["Airline_Code"] = airline_cat.cat.codes
+    return data
 
-
-data = cargar_datos()
-region_cat = data["Destination Region Name"].astype("category")
-airline_cat = data["Marketing Airline"].astype("category")
-data["Region_Code"] = region_cat.cat.codes
-data["Airline_Code"] = airline_cat.cat.codes
-REGION_CODE = dict(zip(region_cat, region_cat.cat.codes))
-AIRLINE_CODE = dict(zip(airline_cat, airline_cat.cat.codes))
 
 # ------------------------------------------------------------------
 # 2. ENTRENAMIENTO (Random Forest + umbral de Youden, como Estrategia 1)
+#    Todo el estado del modelo vive en un unico dict (STATE). Se construye aparte y se
+#    cambia de golpe (atomico): /predecir (Unity), /predecir_vuelo y /grafico comparten el mismo.
 # ------------------------------------------------------------------
 FEATURES = ["Avg. Base Fare(USD)", "Taxes_USD", "Num_Stops", "Passengers",
             "Airline Share", "Region_Code", "Airline_Code", "Month"]
 TARGET = "Premium_Cabin"
 
-dm = data
-if SAMPLE_SIZE is not None and SAMPLE_SIZE < len(data):
-    dm, _ = train_test_split(data, train_size=SAMPLE_SIZE, random_state=42, stratify=data[TARGET])
-X_train, X_test, y_train, y_test = train_test_split(
-    dm[FEATURES], dm[TARGET], test_size=0.30, random_state=42, stratify=dm[TARGET])
-scaler = StandardScaler()
-X_train_s = scaler.fit_transform(X_train)
-X_test_s = scaler.transform(X_test)
-rf = RandomForestClassifier(n_estimators=100, criterion="entropy", max_depth=10, random_state=1)
-rf.fit(X_train_s, y_train)
-fpr, tpr, thr = roc_curve(y_test, rf.predict_proba(X_test_s)[:, 1])
-UMBRAL = float(thr[np.argmax(tpr - fpr)])
+
+def construir_estado(data: pd.DataFrame, sample_size: Optional[int]) -> dict:
+    """Entrena los 7 modelos (+ RF con umbral de Youden + CV 5 folds) y devuelve el estado nuevo."""
+    region_cat = data["Destination Region Name"].astype("category")
+    airline_cat = data["Marketing Airline"].astype("category")
+    dm = data
+    if sample_size is not None and sample_size < len(data):
+        dm, _ = train_test_split(data, train_size=sample_size, random_state=42, stratify=data[TARGET])
+    X_train, X_test, y_train, y_test = train_test_split(
+        dm[FEATURES], dm[TARGET], test_size=0.30, random_state=42, stratify=dm[TARGET])
+    scaler = StandardScaler()
+    X_train_s = scaler.fit_transform(X_train)
+    X_test_s = scaler.transform(X_test)
+
+    t0_rf = time.time()
+    rf = RandomForestClassifier(n_estimators=100, criterion="entropy", max_depth=10, random_state=1)
+    rf.fit(X_train_s, y_train)
+    t_train_rf = time.time() - t0_rf
+    y_prob_rf = rf.predict_proba(X_test_s)[:, 1]
+    fpr, tpr, thr = roc_curve(y_test, y_prob_rf)
+    auc_rf = float(roc_auc_score(y_test, y_prob_rf))
+    idx_opt = int(np.argmax(tpr - fpr))
+    umbral = float(thr[idx_opt])
+    idx_05 = int(np.argmin(np.abs(thr - 0.5)))
+
+    modelos = [
+        ("Logistic Regression", LogisticRegression(max_iter=1000)),
+        ("Naive Bayes", GaussianNB()),
+        ("k-NN (k=5)", KNeighborsClassifier(metric="euclidean", n_neighbors=5)),
+        ("Decision Tree", DecisionTreeClassifier(criterion="entropy", max_depth=8, random_state=1)),
+        ("AdaBoost", AdaBoostClassifier(
+            estimator=DecisionTreeClassifier(max_depth=1, random_state=1),
+            n_estimators=100, learning_rate=0.5, random_state=1)),
+        ("Neural Net (MLP)", MLPClassifier(alpha=1, max_iter=300, random_state=1)),
+        ("Random Forest", rf),
+    ]
+    resultados = []
+    for nombre, clf in modelos:
+        if nombre != "Random Forest":
+            t0 = time.time()
+            clf.fit(X_train_s, y_train)
+            t_train = time.time() - t0
+        else:
+            t_train = t_train_rf
+        y_pred = clf.predict(X_test_s)
+        y_prob = clf.predict_proba(X_test_s)[:, 1]
+        resultados.append({
+            "Modelo": nombre,
+            "Accuracy": round(float(accuracy_score(y_test, y_pred)), 4),
+            "Precision": round(float(precision_score(y_test, y_pred, zero_division=0)), 4),
+            "Recall": round(float(recall_score(y_test, y_pred, zero_division=0)), 4),
+            "F1-Score": round(float(f1_score(y_test, y_pred, zero_division=0)), 4),
+            "ROC AUC": round(float(roc_auc_score(y_test, y_prob)), 4),
+            "Tiempo (s)": round(float(t_train), 2),
+        })
+    y_pred_rf_opt = (y_prob_rf >= umbral).astype(int)
+    resultados.append({
+        "Modelo": f"RF (Umbral {umbral:.2f})",
+        "Accuracy": round(float(accuracy_score(y_test, y_pred_rf_opt)), 4),
+        "Precision": round(float(precision_score(y_test, y_pred_rf_opt)), 4),
+        "Recall": round(float(recall_score(y_test, y_pred_rf_opt)), 4),
+        "F1-Score": round(float(f1_score(y_test, y_pred_rf_opt)), 4),
+        "ROC AUC": round(auc_rf, 4),
+        "Tiempo (s)": round(float(t_train_rf), 2),
+    })
+
+    skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    cv_auc = cross_val_score(rf, X_train_s, y_train, cv=skf, scoring="roc_auc")
+    cv_f1 = cross_val_score(rf, X_train_s, y_train, cv=skf, scoring="f1")
+    importances = pd.DataFrame({
+        "Atributo": FEATURES,
+        "Importancia": np.round(rf.feature_importances_, 4),
+    }).sort_values("Importancia", ascending=False)
+
+    return {
+        "data": data,
+        "features": FEATURES,
+        "target": TARGET,
+        "region_to_code": dict(zip(region_cat, region_cat.cat.codes)),
+        "airline_to_code": dict(zip(airline_cat, airline_cat.cat.codes)),
+        "scaler": scaler,
+        "rf_model": rf,
+        "y_test": y_test,
+        "y_pred_rf_opt": y_pred_rf_opt,
+        "fpr": fpr,
+        "tpr": tpr,
+        "auc_rf": auc_rf,
+        "optimal_threshold": umbral,
+        "optimal_fpr": float(fpr[idx_opt]),
+        "optimal_tpr": float(tpr[idx_opt]),
+        "fpr_05": float(fpr[idx_05]),
+        "tpr_05": float(tpr[idx_05]),
+        "df_results": pd.DataFrame(resultados),
+        "importances": importances,
+        "cv_auc": cv_auc,
+        "cv_f1": cv_f1,
+        "sample_size": len(dm),
+    }
+
+
+# Se entrena al importar el modulo: uvicorn no atiende peticiones (ni /estat) hasta que acaba.
+STATE = construir_estado(procesar_csv_bytes(buscar_csv().read_bytes()), SAMPLE_SIZE)
+RETRAIN_LOCK = threading.Lock()   # un solo reentrenamiento a la vez
+GRAFICO_LOCK = threading.Lock()   # pyplot no es thread-safe
 
 # ------------------------------------------------------------------
 # 3. COORDENADAS DE LOS DESTINOS (destinos.csv: codigo IATA de ciudad -> lat/lon)
@@ -132,18 +238,44 @@ class PeticionPrediccion(BaseModel):
     cuota_aerolinea: Optional[float] = None  # si no se envia: la mediana del destino
 
 
+class VueloRequest(BaseModel):
+    """Cuerpo de /predecir_vuelo y /grafico (Estrategia 1, nombres en ingles)."""
+    base_fare: float = 950.0
+    taxes: float = 210.0
+    stops: int = 1
+    passengers: float = 15.0
+    airline_share: float = 35.0
+    region: str = "NORTH AMERICA"
+    airline: str = "IB"
+    month: int = 7
+
+
+class GraficoRequest(BaseModel):
+    tipo_grafico: str
+    vuelo: VueloRequest
+
+
+def _fig_to_base64(fig) -> str:
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=140, bbox_inches="tight")
+    plt.close(fig)
+    buf.seek(0)
+    return base64.b64encode(buf.read()).decode("utf-8")
+
+
 # ------------------------------------------------------------------
 # 5. ENDPOINTS
 # ------------------------------------------------------------------
 @app.get("/estat")
 def estat():
-    return {"estat": "ok", "filas": int(len(data)), "umbral": UMBRAL, "origen": ORIGEN}
+    st = STATE
+    return {"estat": "ok", "filas": int(len(st["data"])), "umbral": st["optimal_threshold"], "origen": ORIGEN}
 
 
 @app.get("/destinos")
 def destinos():
     """Destinos con coordenadas y resumen del dataset (para pintar los puntos en el mapa)."""
-    g = data.groupby("Destination City")
+    g = STATE["data"].groupby("Destination City")
     res = []
     for iata, sub in g:
         if iata not in coords.index:
@@ -164,7 +296,7 @@ def destinos():
 @app.get("/destinos/{iata}")
 def detalle_destino(iata: str):
     """Valores tipicos para precargar el formulario de Unity + aerolineas que vuelan alli."""
-    sub = data[data["Destination City"] == iata]
+    sub = STATE["data"][STATE["data"]["Destination City"] == iata]
     if sub.empty:
         raise HTTPException(status_code=404, detail=f"Destino {iata} no existe en MAD17")
     aer = (sub.groupby("Marketing Airline")["Passengers"].sum()
@@ -190,10 +322,11 @@ def trayectoria(iata: str, puntos: int = 40):
 
 @app.post("/predecir")
 def predecir(p: PeticionPrediccion):
-    sub = data[data["Destination City"] == p.destino]
+    st = STATE  # una sola lectura: el estado se cambia entero en /cargar_y_entrenar
+    sub = st["data"][st["data"]["Destination City"] == p.destino]
     if sub.empty:
         raise HTTPException(status_code=404, detail=f"Destino {p.destino} no existe en MAD17")
-    if p.aerolinea not in AIRLINE_CODE:
+    if p.aerolinea not in st["airline_to_code"]:
         raise HTTPException(status_code=400, detail=f"Aerolinea {p.aerolinea} desconocida")
     region = str(sub["Destination Region Name"].mode().iloc[0])
     # Valores por defecto = los tipicos del destino (los mismos que devuelve /destinos/{iata}).
@@ -202,10 +335,11 @@ def predecir(p: PeticionPrediccion):
     pasajeros = p.pasajeros if p.pasajeros is not None else float(sub["Passengers"].median())
     cuota = p.cuota_aerolinea if p.cuota_aerolinea is not None else float(sub["Airline Share"].median())
     x = pd.DataFrame([[p.tarifa_base, p.tasas, escalas, pasajeros, cuota,
-                       REGION_CODE[region], AIRLINE_CODE[p.aerolinea], p.mes]], columns=FEATURES)
-    prob = float(rf.predict_proba(scaler.transform(x))[0, 1])
-    return {"prob_premium": round(prob, 4), "umbral": round(UMBRAL, 4),
-            "clase": "PREMIUM" if prob >= UMBRAL else "DISCOUNT_COACH"}
+                       st["region_to_code"][region], st["airline_to_code"][p.aerolinea], p.mes]], columns=FEATURES)
+    prob = float(st["rf_model"].predict_proba(st["scaler"].transform(x))[0, 1])
+    umbral = st["optimal_threshold"]
+    return {"prob_premium": round(prob, 4), "umbral": round(umbral, 4),
+            "clase": "PREMIUM" if prob >= umbral else "DISCOUNT_COACH"}
 
 
 def leer_registro() -> list:
@@ -235,3 +369,321 @@ def historial():
 def borrar_historial():
     REGISTRO_PATH.write_text("[]", encoding="utf-8")
     return {"estat": "ok"}
+
+
+# ------------------------------------------------------------------
+# 6. ENDPOINTS DE ESTRATEGIA 1 (mismas respuestas que estrategia1_FastAPI_cabinclass.py)
+# ------------------------------------------------------------------
+
+@app.get("/quienes_somos")
+def quienes_somos():
+    return {
+        "titulo": "AeroSegment AI — Inteligencia Predictiva Aeronáutica (MAD17)",
+        "subtitulo": "Sistema cliente-servidor (FastAPI + Streamlit) para segmentación automática de cabinas aéreas.",
+        "que_hacemos": (
+            "Desarrollamos modelos de Machine Learning supervisado entrenados con más de 224.000 registros "
+            "de tráfico comercial con origen en Madrid-Barajas (MAD17). Nuestro motor deduce si un billete "
+            "pertenece a Cabina Premium (Business, First o Premium Coach) o a Turista Descuento observando "
+            "únicamente variables comerciales y operativas (tarifa base, tasas, escalas, volumen, cuota, aerolínea, destino y mes)."
+        ),
+        "casos_uso": [
+            {
+                "titulo": "1. Inteligencia Competitiva sobre Datos Agregados (MIDT / OAG)",
+                "descripcion": (
+                    "En aviación comercial, las aerolíneas adquieren datos de reservas de la competencia donde la clase "
+                    "de cabina suele venir agrupada u oculta. Este software reconstruye el mix de cabina rival en cada ruta, "
+                    "estimando cuántos pasajeros Business captan las competidoras y a qué tarifa media."
+                )
+            },
+            {
+                "titulo": "2. Campañas Dinámicas de Upgrade y Revenue Management",
+                "descripcion": (
+                    "Identifica billetes vendidos en canales indirectos cuyo perfil tarifario y operativo corresponde "
+                    "a viajeros corporativos o premium, permitiendo lanzar ofertas automatizadas de mejora de asiento "
+                    "(upselling), acceso a salas VIP o tarifas flexibles antes del vuelo."
+                )
+            }
+        ],
+        "arquitectura": "Backend REST en FastAPI (entrenamiento e inferencia) + Frontend interactivo en Streamlit."
+    }
+
+
+@app.get("/metadata")
+def get_metadata():
+    st = STATE  # una sola lectura: el estado se cambia entero en /cargar_y_entrenar
+    if st["data"] is None:
+        return {"cargado": False, "regiones": [], "aerolineas": [], "filas_totales": 0}
+    return {
+        "cargado": True,
+        "filas_totales": int(len(st["data"])),
+        "sample_actual": int(st["sample_size"]),
+        "regiones": sorted(st["region_to_code"].keys()),
+        "aerolineas": sorted(st["airline_to_code"].keys())
+    }
+
+
+@app.post("/cargar_y_entrenar")
+async def cargar_y_entrenar(
+    sample_size: int = Form(30000),
+    file: Optional[UploadFile] = File(None)
+):
+    global STATE
+    raw = await file.read() if file is not None else None
+
+    def entrenar() -> dict:
+        with RETRAIN_LOCK:
+            # sin CSV subido se reutiliza el dataset actual; el estado nuevo se construye entero
+            # y solo entonces se cambia (si falla, el modelo anterior sigue sirviendo)
+            data = procesar_csv_bytes(raw) if raw is not None else STATE["data"]
+            return construir_estado(data, None if sample_size <= 0 else sample_size)
+
+    try:
+        nuevo = await run_in_threadpool(entrenar)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo procesar/entrenar: {e}")
+    STATE = nuevo  # intercambio atomico: Unity y Streamlit pasan a ver el modelo y los codigos nuevos
+
+    return {
+        "mensaje": "Dataset procesado y 7 modelos entrenados correctamente en FastAPI.",
+        "filas_totales": int(len(nuevo["data"])),
+        "muestra_entrenada": int(nuevo["sample_size"]),
+        "auc_rf": round(nuevo["auc_rf"], 4),
+        "umbral_optimo": round(nuevo["optimal_threshold"], 4),
+        "regiones": sorted(nuevo["region_to_code"].keys()),
+        "aerolineas": sorted(nuevo["airline_to_code"].keys())
+    }
+
+
+@app.post("/predecir_vuelo")
+def predecir_vuelo(vuelo: VueloRequest):
+    st = STATE  # una sola lectura: el estado se cambia entero en /cargar_y_entrenar
+    if st["rf_model"] is None:
+        raise HTTPException(status_code=400, detail="El modelo aún no ha sido entrenado.")
+
+    reg_code = st["region_to_code"].get(vuelo.region.upper(), 0)
+    air_code = st["airline_to_code"].get(vuelo.airline.upper(), 0)
+
+    X_new = pd.DataFrame([[
+        vuelo.base_fare, vuelo.taxes, vuelo.stops, vuelo.passengers,
+        vuelo.airline_share, reg_code, air_code, vuelo.month
+    ]], columns=st["features"])
+
+    X_new_scaled = st["scaler"].transform(X_new)
+    prob_new = float(st["rf_model"].predict_proba(X_new_scaled)[0, 1])
+    opt_th = st["optimal_threshold"]
+    pred_opt = int(prob_new >= opt_th)
+    clase_texto = "CABINA PREMIUM (1)" if pred_opt == 1 else "DISCOUNT COACH (0)"
+
+    return {
+        "clasificacion": clase_texto,
+        "prediccion_binaria": pred_opt,
+        "probabilidad": round(prob_new, 4),
+        "umbral_optimo": round(opt_th, 4),
+        "auc_rf": round(st["auc_rf"], 4),
+        "explicacion": (
+            f"El motor Random Forest estima una probabilidad del {prob_new*100:.2f}% de que este billete sea "
+            f"Cabina Premium. Al compararlo con el umbral óptimo de Youden ({opt_th*100:.2f}%), "
+            f"el vuelo queda clasificado como {clase_texto}."
+        )
+    }
+
+
+@app.post("/grafico")
+def generar_grafico(req: GraficoRequest):
+    with GRAFICO_LOCK:
+        return _generar_grafico(req, STATE)  # una sola lectura del estado
+
+
+def _generar_grafico(req: GraficoRequest, st: dict):
+    if st["rf_model"] is None:
+        raise HTTPException(status_code=400, detail="El modelo aún no está entrenado.")
+
+    tipo = req.tipo_grafico
+    v = req.vuelo
+    opt_th = st["optimal_threshold"]
+
+    if tipo == "roc_sensibilidad":
+        reg_code = st["region_to_code"].get(v.region.upper(), 0)
+        air_code = st["airline_to_code"].get(v.airline.upper(), 0)
+        X_new = pd.DataFrame([[
+            v.base_fare, v.taxes, v.stops, v.passengers,
+            v.airline_share, reg_code, air_code, v.month
+        ]], columns=st["features"])
+        prob_new = float(st["rf_model"].predict_proba(st["scaler"].transform(X_new))[0, 1])
+        clase_texto = "CABINA PREMIUM (1)" if prob_new >= opt_th else "DISCOUNT COACH (0)"
+
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5.5))
+        ax1.plot(st["fpr"], st["tpr"], color='navy', lw=2, label=f"Random Forest (AUC = {st['auc_rf']:.3f})")
+        ax1.plot([0, 1], [0, 1], linestyle='--', color='gray', label='Clasificador Aleatorio')
+        ax1.scatter(st["fpr_05"], st["tpr_05"], s=110, color='orange', zorder=5,
+                    label=f"Umbral 0.50 (TPR={st['tpr_05']:.2f})")
+        ax1.scatter(st["optimal_fpr"], st["optimal_tpr"], s=130, color='red', zorder=6,
+                    label=f"Umbral Óptimo = {opt_th:.2f} (TPR={st['optimal_tpr']:.2f})")
+        ax1.set_xlabel("False Positive Rate (FPR)")
+        ax1.set_ylabel("True Positive Rate / Recall (TPR)")
+        ax1.set_title("Curva ROC y Umbral Óptimo (Índice de Youden)")
+        ax1.legend(loc="lower right")
+        ax1.grid(True, alpha=0.3)
+
+        max_fare = max(2500.0, v.base_fare * 1.25)
+        fare_range = np.linspace(50, max_fare, 100)
+        X_sweep = pd.DataFrame({
+            'Avg. Base Fare(USD)': fare_range, 'Taxes_USD': v.taxes, 'Num_Stops': v.stops,
+            'Passengers': v.passengers, 'Airline Share': v.airline_share,
+            'Region_Code': reg_code, 'Airline_Code': air_code, 'Month': v.month
+        })
+        probs_sweep = st["rf_model"].predict_proba(st["scaler"].transform(X_sweep))[:, 1]
+
+        ax2.plot(fare_range, probs_sweep, color='teal', lw=2, label='Probabilidad estimada P(Premium)')
+        ax2.axhline(opt_th, color='red', linestyle='--', lw=1.5, label=f'Umbral Óptimo ({opt_th:.2f})')
+        ax2.scatter([v.base_fare], [prob_new], color='crimson', s=140, zorder=6,
+                    label=f'Vuelo actual (${v.base_fare:.0f} -> P={prob_new:.2f})')
+        ax2.annotate(
+            f"Tarifa: ${v.base_fare:.0f}\nProb: {prob_new*100:.1f}%\n-> {clase_texto}",
+            xy=(v.base_fare, prob_new), xytext=(20, -35), textcoords='offset points',
+            arrowprops=dict(arrowstyle='->', color='crimson'), fontsize=9, fontweight='bold'
+        )
+        ax2.set_xlabel("Avg. Base Fare (USD)")
+        ax2.set_ylabel("Probabilidad de Cabina Premium")
+        ax2.set_title("Predicción sobre Valor Introducido vs Umbral Óptimo")
+        ax2.set_ylim(-0.05, 1.05)
+        ax2.legend(loc="lower right")
+        ax2.grid(True, alpha=0.3)
+        plt.tight_layout()
+
+        idx_cruce = np.where(probs_sweep >= opt_th)[0]
+        corte = f"${fare_range[idx_cruce[0]]:.0f}" if len(idx_cruce) > 0 else "superior al rango"
+
+        return {
+            "imagen_b64": _fig_to_base64(fig),
+            "intro": (
+                "El panel izquierdo (Curva ROC) mide la capacidad global del modelo para distinguir cabinas Premium de Turista. "
+                "El panel derecho simula cómo cambia la probabilidad de nuestro vuelo al variar su tarifa base frente al umbral de decisión."
+            ),
+            "interpretacion": (
+                f"Con AUC = {st['auc_rf']:.3f}, bajar el umbral desde 0.50 (punto naranja, sensibilidad {st['tpr_05']*100:.1f}%) "
+                f"hasta el umbral óptimo de Youden {opt_th:.2f} (punto rojo, sensibilidad {st['optimal_tpr']*100:.1f}%) recupera casi un 30% extra "
+                f"de vuelos Premium. Para esta ruta ({v.region}, {v.airline}), el salto a Premium ocurre a partir de {corte}."
+            )
+        }
+
+    elif tipo == "comparativa_modelos":
+        df_res = st["df_results"]
+        df_melted = df_res.melt(
+            id_vars='Modelo',
+            value_vars=['Accuracy', 'Precision', 'Recall', 'F1-Score', 'ROC AUC'],
+            var_name='Métrica', value_name='Valor'
+        )
+        fig, ax = plt.subplots(figsize=(13, 5))
+        sns.barplot(data=df_melted, x='Modelo', y='Valor', hue='Métrica', palette='viridis', ax=ax)
+        ax.set_ylim(0, 1.08)
+        ax.tick_params(axis='x', rotation=20)
+        ax.set_title("Comparativa de Métricas por Modelo Predictivo - Estrategia 1")
+        ax.set_ylabel("Puntuación (0 - 1)")
+        ax.legend(loc='upper left', ncol=5)
+        ax.grid(axis='y', alpha=0.3)
+        plt.tight_layout()
+
+        best_row = df_res.loc[df_res['F1-Score'].idxmax()]
+        return {
+            "imagen_b64": _fig_to_base64(fig),
+            "tabla": df_res.to_dict(orient="records"),
+            "intro": (
+                "Enfrenta 7 algoritmos distintos bajo las mismas condiciones midiendo acierto global (Accuracy), "
+                "fiabilidad (Precision), detección de positivos (Recall), equilibrio (F1-Score) y discriminación (ROC AUC)."
+            ),
+            "interpretacion": (
+                f"Los modelos lineales (Logistic Regression) y probabilísticos (Naive Bayes) quedan por debajo de los ensambles "
+                f"de árboles porque las tarifas aéreas tienen fronteras no lineales. El óptimo global se logra en "
+                f"{best_row['Modelo']} con F1-Score = {best_row['F1-Score']:.3f} y Recall = {best_row['Recall']*100:.1f}%."
+            )
+        }
+
+    elif tipo == "matriz_importancia":
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5))
+        cm = confusion_matrix(st["y_test"], st["y_pred_rf_opt"])
+        tn, fp, fn, tp = cm.ravel()
+        disp = ConfusionMatrixDisplay(confusion_matrix=cm, display_labels=['Discount Coach (0)', 'Cabina Premium (1)'])
+        disp.plot(cmap='Blues', ax=ax1)
+        ax1.set_title(f"Matriz de Confusión - RF (Umbral = {opt_th:.2f})")
+
+        sns.barplot(
+            data=st["importances"], x='Importancia', y='Atributo',
+            hue='Atributo', palette='crest', legend=False, ax=ax2
+        )
+        ax2.set_title("Importancia de Atributos (Random Forest)")
+        ax2.set_xlabel("Importancia Relativa")
+        ax2.grid(axis='x', alpha=0.3)
+        plt.tight_layout()
+
+        top1 = st["importances"].iloc[0]
+        top2 = st["importances"].iloc[1]
+        return {
+            "imagen_b64": _fig_to_base64(fig),
+            "intro": (
+                "La Matriz de Confusión (izquierda) muestra aciertos y errores exactos sobre el conjunto de test. "
+                "El gráfico derecho muestra qué peso tiene cada variable en las decisiones internas del bosque aleatorio."
+            ),
+            "interpretacion": (
+                f"El modelo acierta {tn:,} vuelos Turista y {tp:,} vuelos Premium. Los {fp:,} falsos positivos son billetes Turista "
+                f"caros comprados a última hora, y los {fn:,} falsos negativos son billetes Premium en promoción. "
+                f"Las variables más determinantes son {top1['Atributo']} ({top1['Importancia']*100:.1f}%) y {top2['Atributo']} ({top2['Importancia']*100:.1f}%)."
+            )
+        }
+
+    elif tipo == "heatmap":
+        cols_corr = st["features"] + [st["target"]]
+        data_corr = st["data"][cols_corr].corr()
+        fig, ax = plt.subplots(figsize=(10, 7))
+        sns.heatmap(data_corr, annot=True, fmt=".2f", cmap="coolwarm", vmin=-1, vmax=1, ax=ax)
+        ax.set_title("Matriz de Correlación - Estrategia 1 (MAD17)")
+        plt.tight_layout()
+
+        return {
+            "imagen_b64": _fig_to_base64(fig),
+            "intro": (
+                "Mapa de calor estadístico que mide la correlación lineal entre cada pareja de variables (de -1 a +1) "
+                "para comprobar qué atributos están más vinculados con Premium_Cabin."
+            ),
+            "interpretacion": (
+                "La fila inferior (Premium_Cabin) confirma que la clase superior se asocia positivamente con la tarifa base (+0.39) "
+                "y las tasas (+0.23), y negativamente con el número de escalas (-0.15) y el volumen de pasajeros (-0.06)."
+            )
+        }
+
+    elif tipo == "cross_validation":
+        cv_df = pd.DataFrame({
+            'Fold': [f"Fold {i+1}" for i in range(5)],
+            'ROC AUC': np.round(st["cv_auc"], 4),
+            'F1-Score (Umbral 0.50)': np.round(st["cv_f1"], 4)
+        })
+        fig, ax = plt.subplots(figsize=(8, 4))
+        x_pos = np.arange(5)
+        ax.bar(x_pos - 0.15, st["cv_auc"], width=0.3, label="ROC AUC", color="navy")
+        ax.bar(x_pos + 0.15, st["cv_f1"], width=0.3, label="F1-Score", color="teal")
+        ax.set_xticks(x_pos)
+        ax.set_xticklabels(cv_df['Fold'])
+        ax.set_ylim(0, 1.05)
+        ax.set_title("Validación Cruzada Estratificada (5 Folds) - Random Forest")
+        ax.legend()
+        ax.grid(axis='y', alpha=0.3)
+        plt.tight_layout()
+
+        return {
+            "imagen_b64": _fig_to_base64(fig),
+            "tabla": cv_df.to_dict(orient="records"),
+            "auc_mean": round(float(st["cv_auc"].mean()), 4),
+            "auc_std": round(float(st["cv_auc"].std()), 4),
+            "f1_mean": round(float(st["cv_f1"].mean()), 4),
+            "f1_std": round(float(st["cv_f1"].std()), 4),
+            "intro": (
+                "Divide los datos en 5 bloques distintos y entrena/evalúa el modelo 5 veces rotando los bloques "
+                "para verificar que el rendimiento no depende de una partición concreta."
+            ),
+            "interpretacion": (
+                f"El ROC AUC medio es {st['cv_auc'].mean():.4f} con una desviación mínima de ±{st['cv_auc'].std():.4f}, "
+                "demostrando que el modelo generaliza de forma estable sin sobreajuste."
+            )
+        }
+
+    raise HTTPException(status_code=400, detail="Tipo de gráfico no reconocido.")

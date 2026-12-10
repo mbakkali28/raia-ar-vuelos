@@ -1,0 +1,151 @@
+# -*- coding: utf-8 -*-
+# Tests de la API unificada (Unity + Streamlit). Usan el MAD17.csv real: datasets/MAD17.csv
+# Ejecutar:  python -m pytest api/tests -q
+import base64
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import api as api_mod  # noqa: E402
+
+PNG = b"\x89PNG\r\n\x1a\n"
+FR = {"base_fare": 95, "taxes": 45, "stops": 0, "passengers": 450, "airline_share": 42,
+      "region": "WESTERN EUROPE", "airline": "FR", "month": 5}
+AA = {"base_fare": 2150, "taxes": 380, "stops": 0, "passengers": 12, "airline_share": 55,
+      "region": "NORTH AMERICA", "airline": "AA", "month": 10}
+NYC = {"destino": "NYC", "aerolinea": "IB", "tarifa_base": 900, "tasas": 200}
+
+
+@pytest.fixture(scope="module")
+def client():
+    with TestClient(api_mod.app) as c:
+        yield c
+
+
+@pytest.fixture
+def registro_tmp(tmp_path, monkeypatch):
+    # el registro de vuelos va a un fichero temporal, nunca a api/registro.json
+    monkeypatch.setattr(api_mod, "REGISTRO_PATH", tmp_path / "registro.json")
+
+
+# ---------------- S4: contrato de Unity ----------------
+def test_estat(client):
+    r = client.get("/estat")
+    assert r.status_code == 200
+    j = r.json()
+    assert {"estat", "filas", "umbral", "origen"} <= set(j)
+    assert j["estat"] == "ok" and j["origen"]["iata"] == "MAD"
+
+
+def test_destinos(client):
+    j = client.get("/destinos").json()
+    assert len(j) > 0
+    assert {"iata", "ciudad", "pais", "region", "lat", "lon", "pasajeros", "pct_premium"} <= set(j[0])
+
+
+def test_detalle_destino(client):
+    j = client.get("/destinos/NYC").json()
+    assert {"iata", "ciudad", "aerolineas", "tarifa_base", "tasas", "pasajeros",
+            "cuota_aerolinea", "escalas"} <= set(j)
+    assert client.get("/destinos/ZZZ").status_code == 404
+
+
+def test_trayectoria(client):
+    j = client.get("/trayectoria/NYC?puntos=10").json()
+    assert {"origen", "destino", "km", "coordinates"} <= set(j)
+    assert len(j["coordinates"]) == 10 and len(j["coordinates"][0]) == 2
+    assert client.get("/trayectoria/ZZZ").status_code == 404
+
+
+def test_predecir_unity(client):
+    r = client.post("/predecir", json=NYC)
+    assert r.status_code == 200
+    j = r.json()
+    assert {"prob_premium", "umbral", "clase"} <= set(j)
+    assert j["clase"] in ("PREMIUM", "DISCOUNT_COACH")
+
+
+def test_predecir_errores(client):
+    assert client.post("/predecir", json={**NYC, "destino": "ZZZ"}).status_code == 404
+    assert client.post("/predecir", json={**NYC, "aerolinea": "NOPE"}).status_code == 400
+
+
+def test_registro(client, registro_tmp):
+    assert client.get("/historial").json() == []
+    e = client.post("/registrar", json=NYC).json()
+    assert e["id"] == 1 and {"prob_premium", "clase", "lat", "lon", "fecha"} <= set(e)
+    assert len(client.get("/historial").json()) == 1
+    assert client.delete("/historial").json() == {"estat": "ok"}
+    assert client.get("/historial").json() == []
+
+
+# ---------------- S5: endpoints nuevos ----------------
+def test_quienes_somos(client):
+    j = client.get("/quienes_somos").json()
+    assert {"titulo", "subtitulo", "que_hacemos", "casos_uso", "arquitectura"} <= set(j)
+    assert {"titulo", "descripcion"} <= set(j["casos_uso"][0])
+
+
+def test_metadata(client):
+    j = client.get("/metadata").json()
+    assert j["cargado"] is True
+    assert {"filas_totales", "sample_actual", "regiones", "aerolineas"} <= set(j)
+    assert "IB" in j["aerolineas"] and "NORTH AMERICA" in j["regiones"]
+
+
+@pytest.mark.parametrize("vuelo", [FR, AA])
+def test_predecir_vuelo(client, vuelo):
+    r = client.post("/predecir_vuelo", json=vuelo)
+    assert r.status_code == 200
+    j = r.json()
+    assert {"clasificacion", "prediccion_binaria", "probabilidad", "umbral_optimo",
+            "auc_rf", "explicacion"} <= set(j)
+    assert j["clasificacion"] in ("CABINA PREMIUM (1)", "DISCOUNT COACH (0)")
+    assert 0 <= j["probabilidad"] <= 1
+
+
+@pytest.mark.parametrize("tipo", ["roc_sensibilidad", "comparativa_modelos", "matriz_importancia",
+                                  "heatmap", "cross_validation"])
+def test_grafico(client, tipo):
+    r = client.post("/grafico", json={"tipo_grafico": tipo, "vuelo": AA})
+    assert r.status_code == 200
+    j = r.json()
+    assert {"imagen_b64", "intro", "interpretacion"} <= set(j)
+    assert base64.b64decode(j["imagen_b64"]).startswith(PNG)
+    if tipo == "comparativa_modelos":
+        assert len(j["tabla"]) == 8
+    if tipo == "cross_validation":
+        assert {"tabla", "auc_mean", "auc_std", "f1_mean", "f1_std"} <= set(j)
+
+
+def test_grafico_invalido(client):
+    r = client.post("/grafico", json={"tipo_grafico": "nope", "vuelo": AA})
+    assert r.status_code == 400
+
+
+# ---------------- S6: estado unico ----------------
+def test_umbral_compartido(client):
+    u1 = client.post("/predecir", json=NYC).json()["umbral"]
+    u2 = client.post("/predecir_vuelo", json=AA).json()["umbral_optimo"]
+    assert u1 == u2
+    assert round(client.get("/estat").json()["umbral"], 4) == u1
+
+
+def test_cargar_y_entrenar_actualiza_todo(client):
+    r = client.post("/cargar_y_entrenar", data={"sample_size": "5000"})
+    assert r.status_code == 200
+    j = r.json()
+    assert {"mensaje", "filas_totales", "muestra_entrenada", "auc_rf", "umbral_optimo",
+            "regiones", "aerolineas"} <= set(j)
+    assert j["muestra_entrenada"] == 5000
+    assert client.get("/metadata").json()["sample_actual"] == 5000
+    p = client.post("/predecir", json=NYC)
+    assert p.status_code == 200
+    v = client.post("/predecir_vuelo", json=AA).json()
+    assert p.json()["umbral"] == v["umbral_optimo"] == j["umbral_optimo"]
+    assert round(client.get("/estat").json()["umbral"], 4) == j["umbral_optimo"]
+    assert client.get("/destinos/NYC").status_code == 200
+    assert client.post("/grafico", json={"tipo_grafico": "heatmap", "vuelo": AA}).status_code == 200

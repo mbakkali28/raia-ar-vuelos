@@ -7,3 +7,4 @@ unity/UserSettings/
 unity/obj/
 datasets/MAD17.csv
 .venv/
+.pytest_cache/

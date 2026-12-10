@@ -9,3 +9,5 @@ requests
 python-multipart
 matplotlib
 seaborn
+pytest
+httpx
