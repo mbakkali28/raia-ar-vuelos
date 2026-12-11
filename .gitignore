@@ -8,5 +8,5 @@ unity/obj/
 datasets/MAD17.csv
 .venv/
 .pytest_cache/
-docs/
-odd/
+unity/Assets/Resources/VuforiaConfiguration.asset
+unity/Assets/Resources/VuforiaConfiguration.asset.meta

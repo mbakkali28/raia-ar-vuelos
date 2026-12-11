@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.Text;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using TMPro;
 using UnityEngine;
@@ -50,6 +51,20 @@ public class VuelosApi : MonoBehaviour
         StartCoroutine(CarregarDestinos());
     }
 
+    // Converteix la resposta en JSON nomes si ha anat be i no es buida; si no, retorna null
+    static T LlegirJson<T>(UnityWebRequest req) where T : JToken
+    {
+        if (req.result != UnityWebRequest.Result.Success) return null;
+        string text = req.downloadHandler != null ? req.downloadHandler.text : null;
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        try { return JToken.Parse(text) as T; }
+        catch (JsonReaderException e)
+        {
+            Debug.LogWarning("Resposta JSON no valida: " + e.Message);
+            return null;
+        }
+    }
+
     // ---------- GET /destinos: un prefab per ciutat ----------
     IEnumerator CarregarDestinos()
     {
@@ -61,7 +76,8 @@ public class VuelosApi : MonoBehaviour
                 textoInfo.text = "Error API: " + req.error;
                 yield break;
             }
-            JArray llista = JArray.Parse(req.downloadHandler.text);
+            JArray llista = LlegirJson<JArray>(req);
+            if (llista == null) { textoInfo.text = "Error API: resposta buida o no valida"; yield break; }
             foreach (JObject d in llista)
             {
                 GameObject go = Instantiate(destinoPrefab, mapaRoot);
@@ -97,7 +113,8 @@ public class VuelosApi : MonoBehaviour
         {
             yield return req.SendWebRequest();
             if (req.result != UnityWebRequest.Result.Success) { textoInfo.text = req.error; yield break; }
-            detalle = JObject.Parse(req.downloadHandler.text);
+            detalle = LlegirJson<JObject>(req);
+            if (detalle == null) { textoInfo.text = "Error API: resposta buida o no valida"; yield break; }
             nomSel = (string)detalle["ciudad"] + " (" + iata + ")";
             ActualitzarInfo();
             inputTarifa.text = ((float)detalle["tarifa_base"]).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -120,8 +137,9 @@ public class VuelosApi : MonoBehaviour
                 textoInfo.text = "Error API: " + req.error;
                 yield break;
             }
+            JObject root = LlegirJson<JObject>(req);
+            if (root == null) { textoInfo.text = "Error API: resposta buida o no valida"; yield break; }
             if (esborrarAnteriors) NetejarTrajectoria();
-            JObject root = JObject.Parse(req.downloadHandler.text);
             JArray coordinates = (JArray)root["coordinates"];
             foreach (JArray pair in coordinates)
             {
@@ -193,7 +211,8 @@ public class VuelosApi : MonoBehaviour
                 textoResultado.text = "Error: " + req.error + "\n" + req.downloadHandler.text;
                 yield break;
             }
-            JObject r = JObject.Parse(req.downloadHandler.text);
+            JObject r = LlegirJson<JObject>(req);
+            if (r == null) { textoResultado.text = "Error: resposta buida o no valida"; yield break; }
             float prob = (float)r["prob_premium"];
             string clase = (string)r["clase"] == "PREMIUM" ? "PREMIUM" : "TURISTA";
             textoResultado.text = clase + "  P(premium) = " + (prob * 100f).ToString("F1") + " %";
@@ -209,7 +228,8 @@ public class VuelosApi : MonoBehaviour
         {
             yield return req.SendWebRequest();
             if (req.result != UnityWebRequest.Result.Success) { textoResultado.text = req.error; yield break; }
-            JArray llista = JArray.Parse(req.downloadHandler.text);
+            JArray llista = LlegirJson<JArray>(req);
+            if (llista == null) { textoResultado.text = "Error: resposta buida o no valida"; yield break; }
             NetejarTrajectoria();
             foreach (JObject v in llista)
             {
