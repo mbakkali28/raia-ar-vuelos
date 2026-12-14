@@ -8,36 +8,47 @@ using UnityEngine;
 using UnityEngine.Networking;
 using UnityEngine.UI;
 
-// Client de l'API FastAPI (api.py). Nomes fa servir el que s'ha fet a classe:
-// UnityWebRequest GET/POST, Newtonsoft (JObject/JArray), PlayerPrefs i prefabs.
+// Client de l'API FastAPI (api.py): UnityWebRequest GET/POST, Newtonsoft (JObject/JArray) i PlayerPrefs.
+// Pinta les destinacions i les rutes sobre el globus 3D (GlobusScript) i omple el panell del mobil.
 public class VuelosApi : MonoBehaviour
 {
-    [Header("Mapa i prefabs")]
-    [SerializeField] Transform mapaRoot;
-    [SerializeField] GameObject destinoPrefab;
-    [SerializeField] GameObject puntoRutaPrefab;
+    const string URL_PER_DEFECTE = "http://127.0.0.1:8001";
+    const int TIMEOUT_GET = 10;
+
+    [Header("Globus")]
+    [SerializeField] GlobusScript globus;
+    [SerializeField] GlobusControl control;
 
     [Header("UI")]
+    [SerializeField] PanellArrossegable panell;
     [SerializeField] TMP_Text textoInfo;
     [SerializeField] TMP_Text textoResultado;
+    [SerializeField] TMP_Text textoEstat;
     [SerializeField] TMP_Dropdown dropdownAerolinea;
     [SerializeField] TMP_InputField inputTarifa;
     [SerializeField] Slider sliderMes;
+    [SerializeField] TMP_Text etiquetaMes;
+    [SerializeField] TMP_InputField inputUrl;
+    [SerializeField] GameObject panellConnexio;
+    [SerializeField] Transform llistaDestins;
+    [SerializeField] Button plantillaDestino;
 
     string baseUrl;
     string iataSel = "";
     string nomSel = "";    // nom de la ciutat seleccionada (ve de /destinos/{iata})
     int kmSel = 0;         // distancia (ve de /trayectoria/{iata})
     JObject detalle;
-    readonly List<GameObject> puntosTrayectoria = new List<GameObject>();
-    readonly List<GameObject> destinosCreados = new List<GameObject>();
+    int connexio = 0;      // per descartar respostes d'una connexio anterior
+    readonly List<GameObject> botonsDestins = new List<GameObject>();
 
     void Start()
     {
-        // PlayerPrefs: guardem l'URL de l'API (al mobil NO es 127.0.0.1, es la IP del PC)
-        baseUrl = NormalitzarUrl(PlayerPrefs.GetString("api_url", "http://127.0.0.1:8001"));
-        if (baseUrl == "") baseUrl = "http://127.0.0.1:8001";
-        StartCoroutine(CarregarDestinos());
+        // PlayerPrefs: guardem l'URL de l'API (al mobil NO es 127.0.0.1, es la IP del PC o de Tailscale)
+        baseUrl = NormalitzarUrl(PlayerPrefs.GetString("api_url", URL_PER_DEFECTE));
+        if (baseUrl == "") baseUrl = URL_PER_DEFECTE;
+        if (inputUrl != null) inputUrl.text = baseUrl;
+        if (sliderMes != null) CanviarMes(sliderMes.value);
+        StartCoroutine(Connectar(baseUrl));
     }
 
     // "100.64.1.2:8001 " -> "http://100.64.1.2:8001". El navegador del mobil afegeix http:// tot sol,
@@ -52,18 +63,56 @@ public class VuelosApi : MonoBehaviour
         return u;
     }
 
+    // ---------- connexio ----------
     public void CanviarUrl(string novaUrl)
     {
         string u = NormalitzarUrl(novaUrl);
-        if (u == "") { textoInfo.text = "Escriu la URL de l'API (ex. http://100.x.y.z:8001)"; return; }
+        if (u == "")
+        {
+            Estat(false, "Escriu la URL de l'API (ex. http://100.x.y.z:8001)");
+            return;
+        }
         baseUrl = u;
+        if (inputUrl != null) inputUrl.text = u;
         PlayerPrefs.SetString("api_url", baseUrl);
         PlayerPrefs.Save();
-        // Tornem a carregar els destins amb la nova URL (esborrem els antics)
-        foreach (GameObject g in destinosCreados) Destroy(g);
-        destinosCreados.Clear();
-        NetejarTrajectoria();
-        StartCoroutine(CarregarDestinos());
+        StartCoroutine(Connectar(baseUrl));
+    }
+
+    // Boto "Connectar": fa servir el que hi hagi escrit al camp
+    public void Connectar() { CanviarUrl(inputUrl != null ? inputUrl.text : baseUrl); }
+
+    public void AlternarConnexio()
+    {
+        if (panellConnexio != null) panellConnexio.SetActive(!panellConnexio.activeSelf);
+    }
+
+    IEnumerator Connectar(string url)
+    {
+        int id = ++connexio;
+        Estat(false, "Connectant a " + url + "...");
+        using (UnityWebRequest req = UnityWebRequest.Get(url + "/estat"))
+        {
+            req.timeout = TIMEOUT_GET;
+            yield return req.SendWebRequest();
+            if (id != connexio) yield break;
+            if (req.result != UnityWebRequest.Result.Success)
+            {
+                Estat(false, "Sense connexió");
+                textoInfo.text = "Error API: " + req.error + "\nRevisa la URL: " + url;
+                if (panellConnexio != null) panellConnexio.SetActive(true);
+                yield break;
+            }
+        }
+        Estat(true, "Connectat a " + url);
+        if (panellConnexio != null) panellConnexio.SetActive(false);
+        yield return CarregarDestinos(id);
+    }
+
+    void Estat(bool ok, string text)
+    {
+        if (textoEstat == null) return;
+        textoEstat.text = (ok ? "<color=#5BE37D>" : "<color=#FF8A80>") + text + "</color>";
     }
 
     // Converteix la resposta en JSON nomes si ha anat be i no es buida; si no, retorna null
@@ -73,20 +122,17 @@ public class VuelosApi : MonoBehaviour
         string text = req.downloadHandler != null ? req.downloadHandler.text : null;
         if (string.IsNullOrWhiteSpace(text)) return null;
         try { return JToken.Parse(text) as T; }
-        catch (JsonReaderException e)
-        {
-            Debug.LogWarning("Resposta JSON no valida: " + e.Message);
-            return null;
-        }
+        catch (JsonException) { return null; }
     }
 
-    // ---------- GET /destinos: un prefab per ciutat ----------
-    IEnumerator CarregarDestinos()
+    // ---------- GET /destinos: marcadors al globus + llista al panell ----------
+    IEnumerator CarregarDestinos(int id)
     {
         using (UnityWebRequest req = UnityWebRequest.Get(baseUrl + "/destinos"))
         {
-            req.timeout = 10;   // sense resposta en 10 s: error en lloc de quedar penjat
+            req.timeout = TIMEOUT_GET;
             yield return req.SendWebRequest();
+            if (id != connexio) yield break;
             if (req.result != UnityWebRequest.Result.Success)
             {
                 textoInfo.text = "Error API: " + req.error;
@@ -94,42 +140,77 @@ public class VuelosApi : MonoBehaviour
             }
             JArray llista = LlegirJson<JArray>(req);
             if (llista == null) { textoInfo.text = "Error API: resposta buida o no valida"; yield break; }
-            foreach (JObject d in llista)
+
+            globus.NetejarDestins();
+            globus.NetejarRutes();
+            foreach (GameObject b in botonsDestins) Destroy(b);
+            botonsDestins.Clear();
+            iataSel = ""; detalle = null;
+
+            var ordenats = new List<JObject>();
+            foreach (JObject d in llista) ordenats.Add(d);
+            ordenats.Sort((a, b) => string.Compare((string)a["ciudad"], (string)b["ciudad"], System.StringComparison.Ordinal));
+            foreach (JObject d in ordenats)
             {
-                GameObject go = Instantiate(destinoPrefab, mapaRoot);
-                DestinoScript ds = go.GetComponent<DestinoScript>();
-                ds.iata = (string)d["iata"];
-                ds.latObject = (float)d["lat"];
-                ds.lonObject = (float)d["lon"];
-                go.name = (string)d["ciudad"];
-                ds.MapLocation();
-                destinosCreados.Add(go);
+                string iata = (string)d["iata"];
+                string ciutat = (string)d["ciudad"];
+                globus.AfegirDestino(iata, ciutat, (float)d["lat"], (float)d["lon"]);
+                AfegirBotoDestino(iata, ciutat);
             }
             textoInfo.text = llista.Count + " destinacions des de MAD";
             string ultim = PlayerPrefs.GetString("ultimo_destino", "");
-            if (ultim != "") SeleccionarDestino(ultim);
+            if (ultim != "" && globus.Destino(ultim) != null) SeleccionarDestino(ultim);
         }
     }
 
-    // ---------- click en un destino ----------
+    void AfegirBotoDestino(string iata, string ciutat)
+    {
+        if (plantillaDestino == null || llistaDestins == null) return;
+        Button b = Instantiate(plantillaDestino, llistaDestins);
+        b.name = "Destino " + iata;
+        b.gameObject.SetActive(true);
+        b.GetComponentInChildren<TMP_Text>().text = ciutat + "  (" + iata + ")";
+        b.onClick.AddListener(() =>
+        {
+            SeleccionarDestino(iata);
+            if (panell != null) panell.Plegar();   // amaguem el panell perque es vegi la ruta
+        });
+        botonsDestins.Add(b.gameObject);
+    }
+
+    public int NombreDestinsLlista { get { return botonsDestins.Count; } }
+
+    // ---------- seleccio d'una destinacio (toc al globus o a la llista) ----------
     public void SeleccionarDestino(string iata)
     {
+        DestinoScript d = globus.Destino(iata);
         iataSel = iata;
-        nomSel = iata;     // fins que arribi el detall
+        nomSel = d != null ? d.ciutat + " (" + iata + ")" : iata;
         kmSel = 0;
+        detalle = null;
         ActualitzarInfo();
+        textoResultado.text = "";
         PlayerPrefs.SetString("ultimo_destino", iata);
+        globus.MarcarSeleccionat(iata);
+        if (d != null && control != null)
+        {
+            // girem el globus perque es vegi tota la ruta: mirem el punt mig entre Madrid i la destinacio
+            Vector3 mig = GeoUtil.LatLonToEsfera(GeoUtil.MadridLat, GeoUtil.MadridLon) + GeoUtil.LatLonToEsfera(d.latObject, d.lonObject);
+            Vector2 ll = GeoUtil.EsferaToLatLon(mig.sqrMagnitude > 1e-6f ? mig : GeoUtil.LatLonToEsfera(d.latObject, d.lonObject));
+            control.GirarCap(ll.x, ll.y);
+        }
         StartCoroutine(CarregarDetall(iata));
-        StartCoroutine(DibuixarTrajectoria(iata, Color.white, true));
+        StartCoroutine(DibuixarTrajectoria(iata, new Color(1f, 0.85f, 0.2f), true));
     }
 
     IEnumerator CarregarDetall(string iata)
     {
         using (UnityWebRequest req = UnityWebRequest.Get(baseUrl + "/destinos/" + iata))
         {
-            req.timeout = 10;   // sense resposta en 10 s: error en lloc de quedar penjat
+            req.timeout = TIMEOUT_GET;
             yield return req.SendWebRequest();
-            if (req.result != UnityWebRequest.Result.Success) { textoInfo.text = req.error; yield break; }
+            if (iata != iataSel) yield break;   // l'usuari ja n'ha triat una altra
+            if (req.result != UnityWebRequest.Result.Success) { textoInfo.text = "Error API: " + req.error; yield break; }
             detalle = LlegirJson<JObject>(req);
             if (detalle == null) { textoInfo.text = "Error API: resposta buida o no valida"; yield break; }
             nomSel = (string)detalle["ciudad"] + " (" + iata + ")";
@@ -142,13 +223,14 @@ public class VuelosApi : MonoBehaviour
         }
     }
 
-    // ---------- GET /trayectoria: igual que OpenRouteService (features -> coordinates) ----------
+    // ---------- GET /trayectoria: arc MAD -> destinacio sobre el globus ----------
     IEnumerator DibuixarTrajectoria(string iata, Color color, bool esborrarAnteriors)
     {
         using (UnityWebRequest req = UnityWebRequest.Get(baseUrl + "/trayectoria/" + iata + "?puntos=40"))
         {
-            req.timeout = 10;   // sense resposta en 10 s: error en lloc de quedar penjat
+            req.timeout = TIMEOUT_GET;
             yield return req.SendWebRequest();
+            if (esborrarAnteriors && iata != iataSel) yield break;
             if (req.result != UnityWebRequest.Result.Success)
             {
                 Debug.LogError(req.error);
@@ -157,20 +239,10 @@ public class VuelosApi : MonoBehaviour
             }
             JObject root = LlegirJson<JObject>(req);
             if (root == null) { textoInfo.text = "Error API: resposta buida o no valida"; yield break; }
-            if (esborrarAnteriors) NetejarTrajectoria();
-            JArray coordinates = (JArray)root["coordinates"];
-            foreach (JArray pair in coordinates)
-            {
-                double lon = pair[0].Value<double>();
-                double lat = pair[1].Value<double>();
-                GameObject p = Instantiate(puntoRutaPrefab, mapaRoot);
-                RoutePointScript rp = p.GetComponent<RoutePointScript>();
-                rp.latObject = (float)lat;
-                rp.lonObject = (float)lon;
-                p.GetComponent<MeshRenderer>().material.color = color;
-                rp.MapLocation();
-                puntosTrayectoria.Add(p);
-            }
+            var punts = new List<Vector2>();
+            foreach (JArray pair in (JArray)root["coordinates"])
+                punts.Add(new Vector2(pair[0].Value<float>(), pair[1].Value<float>()));   // (lon, lat)
+            globus.DibuixarRuta(punts, color, esborrarAnteriors);
             if (esborrarAnteriors) { kmSel = (int)root["km"]; ActualitzarInfo(); }
         }
     }
@@ -179,13 +251,12 @@ public class VuelosApi : MonoBehaviour
     // el text d'info es compon sempre aqui perque no es trepitgin.
     void ActualitzarInfo()
     {
-        textoInfo.text = nomSel + (kmSel > 0 ? "  -  " + kmSel + " km" : "");
+        textoInfo.text = "MAD - " + nomSel + (kmSel > 0 ? "  |  " + kmSel + " km" : "");
     }
 
-    void NetejarTrajectoria()
+    public void CanviarMes(float mes)
     {
-        foreach (GameObject g in puntosTrayectoria) Destroy(g);
-        puntosTrayectoria.Clear();
+        if (etiquetaMes != null) etiquetaMes.text = "Mes: " + (int)mes;
     }
 
     // ---------- POST /predecir i /registrar (JSON amb Newtonsoft + UploadHandlerRaw) ----------
@@ -194,7 +265,7 @@ public class VuelosApi : MonoBehaviour
 
     IEnumerator EnviarVol(string ruta)
     {
-        if (iataSel == "" || detalle == null) { textoResultado.text = "Clica primer una ciutat"; yield break; }
+        if (iataSel == "" || detalle == null) { textoResultado.text = "Tria primer una ciutat"; yield break; }
 
         // Controlem les dades de la UI abans d'enviar (si no, hi hauria excepcions)
         float tarifa;
@@ -216,6 +287,7 @@ public class VuelosApi : MonoBehaviour
         json["pasajeros"] = (float)detalle["pasajeros"];
         json["cuota_aerolinea"] = (float)detalle["cuota_aerolinea"];
 
+        textoResultado.text = "Calculant...";
         byte[] bodyRaw = Encoding.UTF8.GetBytes(json.ToString());
         using (UnityWebRequest req = new UnityWebRequest(baseUrl + ruta, "POST"))
         {
@@ -233,29 +305,31 @@ public class VuelosApi : MonoBehaviour
             if (r == null) { textoResultado.text = "Error: resposta buida o no valida"; yield break; }
             float prob = (float)r["prob_premium"];
             string clase = (string)r["clase"] == "PREMIUM" ? "PREMIUM" : "TURISTA";
-            textoResultado.text = clase + "  P(premium) = " + (prob * 100f).ToString("F1") + " %";
+            textoResultado.text = clase + "  P(premium) = " + (prob * 100f).ToString("F1") + " %"
+                + (ruta == "/registrar" ? "  (registrat)" : "");
         }
     }
 
-    // ---------- GET /historial: dibuixa les trajectories dels vols registrats ----------
+    // ---------- GET /historial: dibuixa les rutes dels vols registrats ----------
     public void VeureHistorial() { StartCoroutine(CarregarHistorial()); }
 
     IEnumerator CarregarHistorial()
     {
         using (UnityWebRequest req = UnityWebRequest.Get(baseUrl + "/historial"))
         {
-            req.timeout = 10;   // sense resposta en 10 s: error en lloc de quedar penjat
+            req.timeout = TIMEOUT_GET;
             yield return req.SendWebRequest();
-            if (req.result != UnityWebRequest.Result.Success) { textoResultado.text = req.error; yield break; }
+            if (req.result != UnityWebRequest.Result.Success) { textoResultado.text = "Error API: " + req.error; yield break; }
             JArray llista = LlegirJson<JArray>(req);
             if (llista == null) { textoResultado.text = "Error: resposta buida o no valida"; yield break; }
-            NetejarTrajectoria();
+            globus.NetejarRutes();
             foreach (JObject v in llista)
             {
                 Color c = ((string)v["clase"]) == "PREMIUM" ? Color.yellow : Color.cyan;
                 yield return DibuixarTrajectoria((string)v["destino"], c, false);
             }
             textoResultado.text = llista.Count + " vols registrats (groc = premium, blau = turista)";
+            if (panell != null) panell.Plegar();
         }
     }
 }
