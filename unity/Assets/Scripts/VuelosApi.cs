@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -52,14 +53,40 @@ public class VuelosApi : MonoBehaviour
     }
 
     // "100.64.1.2:8001 " -> "http://100.64.1.2:8001". El navegador del mobil afegeix http:// tot sol,
-    // UnityWebRequest no: sense esquema la peticio falla encara que la mateixa adreca funcioni al navegador.
+    // UnityWebRequest no: sense esquema o amb espais/caracters invisibles del teclat mobil (p. ex. \u200B)
+    // la peticio falla amb "Cannot resolve destination host" encara que la mateixa adreca funcioni al navegador.
     public static string NormalitzarUrl(string url)
     {
         if (string.IsNullOrWhiteSpace(url)) return "";
-        string u = url.Trim().TrimEnd('/');
+
+        var sb = new StringBuilder(url.Length);
+        foreach (char c in url)
+        {
+            if (char.IsWhiteSpace(c) || char.IsControl(c)) continue;
+            if (CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.Format) continue;
+            sb.Append(c == ',' ? '.' : c);
+        }
+
+        string u = sb.ToString();
+        if (u.Length == 0) return "";
+
+        // Corregeix barra simple (http:/host -> http://host)
+        if (u.StartsWith("http:/", System.StringComparison.OrdinalIgnoreCase) &&
+            !u.StartsWith("http://", System.StringComparison.OrdinalIgnoreCase))
+            u = u.Substring(0, 6) + "/" + u.Substring(6);
+        else if (u.StartsWith("https:/", System.StringComparison.OrdinalIgnoreCase) &&
+                 !u.StartsWith("https://", System.StringComparison.OrdinalIgnoreCase))
+            u = u.Substring(0, 7) + "/" + u.Substring(7);
+
         if (!u.StartsWith("http://", System.StringComparison.OrdinalIgnoreCase) &&
             !u.StartsWith("https://", System.StringComparison.OrdinalIgnoreCase))
             u = "http://" + u;
+
+        // Treu qualsevol ruta enganxada del navegador (/estat, /destinos, /...)
+        int schemeEnd = u.IndexOf("://", System.StringComparison.Ordinal);
+        int pathStart = schemeEnd >= 0 ? u.IndexOf('/', schemeEnd + 3) : -1;
+        if (pathStart >= 0) u = u.Substring(0, pathStart);
+
         return u;
     }
 
@@ -98,7 +125,7 @@ public class VuelosApi : MonoBehaviour
             if (id != connexio) yield break;
             if (req.result != UnityWebRequest.Result.Success)
             {
-                Estat(false, "Sense connexió");
+                Estat(false, "Sense connexió: " + req.error + " (" + url + ")");
                 textoInfo.text = "Error API: " + req.error + "\nRevisa la URL: " + url;
                 if (panellConnexio != null) panellConnexio.SetActive(true);
                 yield break;

@@ -37,5 +37,16 @@ public class ConnexioTests
         Assert.AreEqual("", Normalitzar(""));
         Assert.AreEqual("", Normalitzar("   "));
         Assert.AreEqual("", Normalitzar(null));
+        Assert.AreEqual("", Normalitzar("\u200B\uFEFF"));
+    }
+
+    [Test]
+    public void TeclatMobil_EspaisInternsInvisiblesComesIRuta_EsNetegen()
+    {
+        Assert.AreEqual("http://100.74.123.80:8001", Normalitzar("100. 74. 123. 80:8001"));
+        Assert.AreEqual("http://100.74.123.80:8001", Normalitzar("100.74.123.80:8001\u200B"));
+        Assert.AreEqual("http://100.74.123.80:8001", Normalitzar("100,74,123,80:8001"));
+        Assert.AreEqual("http://100.74.123.80:8001", Normalitzar("http:/100.74.123.80:8001"));
+        Assert.AreEqual("http://100.74.123.80:8001", Normalitzar("http://100.74.123.80:8001/estat"));
     }
 }
