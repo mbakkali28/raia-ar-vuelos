@@ -35,13 +35,28 @@ public class VuelosApi : MonoBehaviour
     void Start()
     {
         // PlayerPrefs: guardem l'URL de l'API (al mobil NO es 127.0.0.1, es la IP del PC)
-        baseUrl = PlayerPrefs.GetString("api_url", "http://127.0.0.1:8001");
+        baseUrl = NormalitzarUrl(PlayerPrefs.GetString("api_url", "http://127.0.0.1:8001"));
+        if (baseUrl == "") baseUrl = "http://127.0.0.1:8001";
         StartCoroutine(CarregarDestinos());
+    }
+
+    // "100.64.1.2:8001 " -> "http://100.64.1.2:8001". El navegador del mobil afegeix http:// tot sol,
+    // UnityWebRequest no: sense esquema la peticio falla encara que la mateixa adreca funcioni al navegador.
+    public static string NormalitzarUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return "";
+        string u = url.Trim().TrimEnd('/');
+        if (!u.StartsWith("http://", System.StringComparison.OrdinalIgnoreCase) &&
+            !u.StartsWith("https://", System.StringComparison.OrdinalIgnoreCase))
+            u = "http://" + u;
+        return u;
     }
 
     public void CanviarUrl(string novaUrl)
     {
-        baseUrl = novaUrl.TrimEnd('/');
+        string u = NormalitzarUrl(novaUrl);
+        if (u == "") { textoInfo.text = "Escriu la URL de l'API (ex. http://100.x.y.z:8001)"; return; }
+        baseUrl = u;
         PlayerPrefs.SetString("api_url", baseUrl);
         PlayerPrefs.Save();
         // Tornem a carregar els destins amb la nova URL (esborrem els antics)
@@ -70,6 +85,7 @@ public class VuelosApi : MonoBehaviour
     {
         using (UnityWebRequest req = UnityWebRequest.Get(baseUrl + "/destinos"))
         {
+            req.timeout = 10;   // sense resposta en 10 s: error en lloc de quedar penjat
             yield return req.SendWebRequest();
             if (req.result != UnityWebRequest.Result.Success)
             {
@@ -111,6 +127,7 @@ public class VuelosApi : MonoBehaviour
     {
         using (UnityWebRequest req = UnityWebRequest.Get(baseUrl + "/destinos/" + iata))
         {
+            req.timeout = 10;   // sense resposta en 10 s: error en lloc de quedar penjat
             yield return req.SendWebRequest();
             if (req.result != UnityWebRequest.Result.Success) { textoInfo.text = req.error; yield break; }
             detalle = LlegirJson<JObject>(req);
@@ -130,6 +147,7 @@ public class VuelosApi : MonoBehaviour
     {
         using (UnityWebRequest req = UnityWebRequest.Get(baseUrl + "/trayectoria/" + iata + "?puntos=40"))
         {
+            req.timeout = 10;   // sense resposta en 10 s: error en lloc de quedar penjat
             yield return req.SendWebRequest();
             if (req.result != UnityWebRequest.Result.Success)
             {
@@ -226,6 +244,7 @@ public class VuelosApi : MonoBehaviour
     {
         using (UnityWebRequest req = UnityWebRequest.Get(baseUrl + "/historial"))
         {
+            req.timeout = 10;   // sense resposta en 10 s: error en lloc de quedar penjat
             yield return req.SendWebRequest();
             if (req.result != UnityWebRequest.Result.Success) { textoResultado.text = req.error; yield break; }
             JArray llista = LlegirJson<JArray>(req);
