@@ -8,8 +8,9 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
-// Script d'editor: crea per codi els prefabs, l'escena i tota la UI (Part B de la guia).
-// Menu: RAIA > Crear escena vuelos
+// Script d'editor: crea per codi els prefabs, l'escena i tota la UI.
+// Menu: RAIA > Crear escena vuelos (PC) i RAIA > Crear escena vuelos AR (mobil amb Vuforia).
+// La UI esta pensada per al mobil en vertical: barra d'estat a dalt i un panell inferior arrossegable.
 public static class CrearEscenaVuelos
 {
     const string CARPETA_PREFABS = "Assets/Prefabs";
@@ -17,12 +18,24 @@ public static class CrearEscenaVuelos
     const string ESCENA = "Assets/Scenes/Vuelos.unity";
     const string ESCENA_AR = "Assets/Scenes/VuelosAR.unity";
     const string IMATGE_TARGET = "Assets/Targets/RAIA_target.png";
+    const string TEXTURA_TERRA = "Assets/Textures/terra_nasa.jpg";   // NASA Blue Marble (domini public)
     const float AMPLADA_TARGET = 1f;   // amplada de l'Image Target en unitats d'escena
+
+    // Mides de la UI (Canvas de referencia 1080 x 1920)
+    const float MARGE = 30f;
+    const float FONT = 40f;
+    const float ALCADA_CONTROL = 110f;
+    const float ALCADA_PANELL = 1150f;
+    const float ALCADA_CAPCALERA = 400f;
+
+    static readonly Color FonsPanell = new Color(0.07f, 0.09f, 0.14f, 0.92f);
+    static readonly Color FonsBarra = new Color(0.07f, 0.09f, 0.14f, 0.75f);
+    static readonly Color ColorBoto = new Color(0.18f, 0.42f, 0.85f, 1f);
 
     [MenuItem("RAIA/Crear escena vuelos")]
     public static void Crear() { Construir(false); }
 
-    // Mateixa escena pero amb Vuforia: ARCamera + ImageTarget i el mapa com a fill del target (Part C de la guia)
+    // Mateixa escena pero amb Vuforia: ARCamera + ImageTarget i el globus com a fill del target
     [MenuItem("RAIA/Crear escena vuelos AR")]
     public static void CrearAR() { Construir(true); }
 
@@ -41,26 +54,38 @@ public static class CrearEscenaVuelos
         Directory.CreateDirectory(CARPETA_MATERIALS);
         Directory.CreateDirectory("Assets/Scenes");
 
-        // 1. Prefabs
-        GameObject tileMap = CrearTileMapPrefab();
-        GameObject destino = CrearEsferaPrefab("Destino", 0.12f, new Color(0.9f, 0.1f, 0.1f), true);
-        destino.GetComponent<SphereCollider>();   // Collider necessari per a OnMouseDown
-        GameObject punto = CrearEsferaPrefab("PuntoRuta", 0.05f, Color.white, false);
+        // 1. Materials i prefabs
+        Material terra = MaterialTerra();
+        Material ruta = MaterialUnlit("Ruta", Color.white);
+        GameObject destino = CrearEsferaPrefab("Destino", new Color(0.95f, 0.2f, 0.2f), true);
+        GameObject origen = CrearEsferaPrefab("Origen", new Color(1f, 0.85f, 0.1f), false);
 
-        // 2. Escena nova (cam + llum)
+        // 2. Escena nova (camera + llum)
         EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
         Camera cam = Camera.main;
-        if (ar) { cam.gameObject.name = "Main Camera (substituida per ARCamera)"; }
-        cam.transform.position = new Vector3(0, 0, -10);
+        cam.transform.position = new Vector3(0, -0.35f, -5.2f);
         cam.transform.rotation = Quaternion.identity;
-        cam.orthographic = true;
-        cam.orthographicSize = 4.5f;
+        cam.orthographic = false;
+        cam.fieldOfView = 45f;
         cam.clearFlags = CameraClearFlags.SolidColor;
-        cam.backgroundColor = new Color(0.1f, 0.1f, 0.15f);
+        cam.backgroundColor = new Color(0.03f, 0.04f, 0.08f);
 
-        GameObject mapaRoot = new GameObject("MapaRoot");
+        // Globus: "Globus" es el pivot (zoom i orientacio cap a la camera), "Terra" el que gira l'usuari
+        GameObject globusGo = new GameObject("Globus");
+        globusGo.transform.position = new Vector3(0, 0.55f, 0);
+        GlobusScript globus = globusGo.AddComponent<GlobusScript>();
+        GlobusControl control = globusGo.AddComponent<GlobusControl>();
+        SerializedObject soG = new SerializedObject(globus);
+        soG.FindProperty("materialTerra").objectReferenceValue = terra;
+        soG.FindProperty("materialRuta").objectReferenceValue = ruta;
+        soG.FindProperty("destinoPrefab").objectReferenceValue = destino;
+        soG.FindProperty("origenPrefab").objectReferenceValue = origen;
+        soG.ApplyModifiedPropertiesWithoutUndo();
+        SerializedObject soC = new SerializedObject(control);
+        soC.FindProperty("globus").objectReferenceValue = globus;
+        soC.ApplyModifiedPropertiesWithoutUndo();
+
         GameObject gestor = new GameObject("Gestor");
-        MapaMundoScript mapa = gestor.AddComponent<MapaMundoScript>();
         VuelosApi api = gestor.AddComponent<VuelosApi>();
 
         // 3. Canvas i EventSystem
@@ -69,7 +94,7 @@ public static class CrearEscenaVuelos
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
         CanvasScaler cs = canvasGo.GetComponent<CanvasScaler>();
         cs.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-        cs.referenceResolution = new Vector2(1280, 720);
+        cs.referenceResolution = new Vector2(1080, 1920);
         cs.matchWidthOrHeight = 0.5f;
         new GameObject("EventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
 
@@ -85,108 +110,168 @@ public static class CrearEscenaVuelos
         ur.standard = tr.standard; ur.background = tr.background; ur.inputField = tr.inputField;
         ur.knob = tr.knob; ur.checkmark = tr.checkmark; ur.dropdown = tr.dropdown; ur.mask = tr.mask;
 
-        Transform c = canvasGo.transform;
-        // Textos (dalt a l'esquerra i panell dret)
-        TMP_Text textoInfo = Text(c, "TextoInfo", "Info", 22, new Vector2(0, 1), new Vector2(15, -15), new Vector2(560, 60), TextAlignmentOptions.TopLeft);
-        TMP_Text textoResultado = Text(c, "TextoResultado", "", 22, new Vector2(1, 1), new Vector2(-15, -390), new Vector2(290, 90), TextAlignmentOptions.TopLeft);
-        TMP_Text osm = Text(c, "Atribucio", "© OpenStreetMap contributors", 14, new Vector2(0, 0), new Vector2(10, 10), new Vector2(300, 24), TextAlignmentOptions.BottomLeft);
+        // Tot dins la zona segura (notch i barra de navegacio)
+        RectTransform zona = Rect("ZonaSegura", canvasGo.transform);
+        Estirar(zona, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+        zona.gameObject.AddComponent<ZonaSegura>();
 
-        // Panell dret: aerolinia, tarifa, mes, botons i URL
-        TMP_Dropdown dropdown = Colocar(TMP_DefaultControls.CreateDropdown(tr), c, "DropdownAerolinea", new Vector2(1, 1), new Vector2(-15, -20), new Vector2(290, 36)).GetComponent<TMP_Dropdown>();
-        TMP_InputField inputTarifa = Colocar(TMP_DefaultControls.CreateInputField(tr), c, "InputTarifa", new Vector2(1, 1), new Vector2(-15, -66), new Vector2(290, 36)).GetComponent<TMP_InputField>();
-        inputTarifa.contentType = TMP_InputField.ContentType.DecimalNumber;
-        inputTarifa.placeholder.GetComponent<TMP_Text>().text = "Tarifa base (USD)";
-        Text(c, "EtiquetaMes", "Mes (1-12)", 18, new Vector2(1, 1), new Vector2(-15, -108), new Vector2(290, 24), TextAlignmentOptions.TopLeft);
-        Slider slider = Colocar(DefaultControls.CreateSlider(ur), c, "SliderMes", new Vector2(1, 1), new Vector2(-15, -134), new Vector2(290, 20)).GetComponent<Slider>();
-        slider.minValue = 1; slider.maxValue = 12; slider.wholeNumbers = true; slider.value = 7;
+        // --- Barra superior: estat de la connexio + boto per obrir la configuracio
+        RectTransform barra = Panell("BarraSuperior", zona, FonsBarra);
+        Estirar(barra, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, -130), new Vector2(0, 0));
+        TMP_Text textoEstat = Text(barra, "TextoEstat", "Connectant...", 34, TextAlignmentOptions.MidlineLeft);
+        Estirar(textoEstat.rectTransform, Vector2.zero, Vector2.one, new Vector2(MARGE, 0), new Vector2(-320, 0));
+        Button bConfig = Boto(barra, tr, "BotoConnexio", "Connexió", 34);
+        Estirar((RectTransform)bConfig.transform, new Vector2(1, 0), new Vector2(1, 1), new Vector2(-300, 15), new Vector2(-MARGE, -15));
 
-        Button bPredir = Boto(c, tr, "BotoPredecir", "Predecir", new Vector2(-15, -170));
-        Button bRegistrar = Boto(c, tr, "BotoRegistrar", "Registrar", new Vector2(-15, -226));
-        Button bHistorial = Boto(c, tr, "BotoHistorial", "Ver historial", new Vector2(-15, -282));
-        TMP_InputField inputUrl = Colocar(TMP_DefaultControls.CreateInputField(tr), c, "InputUrlApi", new Vector2(1, 0), new Vector2(-15, 15), new Vector2(290, 36)).GetComponent<TMP_InputField>();
-        inputUrl.placeholder.GetComponent<TMP_Text>().text = "URL API (http://IP:8001)";
-        inputUrl.text = "";
+        // --- Configuracio de la URL (amagada si ja connecta)
+        RectTransform conn = Panell("PanellConnexio", zona, FonsPanell);
+        Estirar(conn, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, -290), new Vector2(0, -140));
+        TMP_InputField inputUrl = TMP_DefaultControls.CreateInputField(tr).GetComponent<TMP_InputField>();
+        Configurar(inputUrl.gameObject, conn, "InputUrlApi");
+        Estirar((RectTransform)inputUrl.transform, new Vector2(0, 0), new Vector2(1, 1), new Vector2(MARGE, 20), new Vector2(-330, -20));
+        EstilInput(inputUrl, "http://100.x.y.z:8001");
+        inputUrl.contentType = TMP_InputField.ContentType.Standard;
+        inputUrl.keyboardType = TouchScreenKeyboardType.URL;
+        Button bConnectar = Boto(conn, tr, "BotoConnectar", "Connectar", FONT);
+        Estirar((RectTransform)bConnectar.transform, new Vector2(1, 0), new Vector2(1, 1), new Vector2(-300, 20), new Vector2(-MARGE, -20));
 
-        // Panell de xat amb l'assistent Ollama (POST /xat), a baix a l'esquerra
-        ClientXatApi xat = gestor.AddComponent<ClientXatApi>();
-        GameObject scroll = Colocar(DefaultControls.CreateScrollView(ur), c, "ScrollXat", new Vector2(0, 0), new Vector2(10, 110), new Vector2(420, 220));
+        // --- Panell inferior arrossegable
+        RectTransform panell = Panell("Panell", zona, FonsPanell);
+        panell.anchorMin = new Vector2(0, 0); panell.anchorMax = new Vector2(1, 0); panell.pivot = new Vector2(0.5f, 0);
+        panell.sizeDelta = new Vector2(0, ALCADA_PANELL);
+        panell.anchoredPosition = Vector2.zero;
+
+        // Capcalera: nansa (arrossegar / tocar) amb el text de la ruta, botons i resultat
+        RectTransform nansa = Panell("Nansa", panell, new Color(0, 0, 0, 0));
+        Estirar(nansa, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, -150), Vector2.zero);
+        RectTransform barreta = Panell("Barreta", nansa, new Color(1, 1, 1, 0.5f));
+        barreta.anchorMin = barreta.anchorMax = new Vector2(0.5f, 1); barreta.pivot = new Vector2(0.5f, 1);
+        barreta.sizeDelta = new Vector2(160, 14); barreta.anchoredPosition = new Vector2(0, -18);
+        barreta.GetComponent<Image>().raycastTarget = false;
+        TMP_Text textoInfo = Text(nansa, "TextoInfo", "Carregant destinacions...", 42, TextAlignmentOptions.Midline);
+        textoInfo.fontStyle = FontStyles.Bold;
+        Estirar(textoInfo.rectTransform, Vector2.zero, Vector2.one, new Vector2(MARGE, 0), new Vector2(-MARGE, -40));
+        PanellArrossegable arrossegable = nansa.gameObject.AddComponent<PanellArrossegable>();
+        SerializedObject soP = new SerializedObject(arrossegable);
+        soP.FindProperty("panell").objectReferenceValue = panell;
+        soP.FindProperty("alcadaPlegat").floatValue = ALCADA_CAPCALERA;
+        soP.ApplyModifiedPropertiesWithoutUndo();
+
+        RectTransform files = Rect("Botons", panell);
+        Estirar(files, new Vector2(0, 1), new Vector2(1, 1), new Vector2(MARGE, -270), new Vector2(-MARGE, -160));
+        HorizontalLayoutGroup hl = files.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hl.spacing = 20; hl.childForceExpandWidth = true; hl.childForceExpandHeight = true;
+        hl.childControlWidth = true; hl.childControlHeight = true;
+        Button bPredir = Boto(files, tr, "BotoPredecir", "Predir", FONT);
+        Button bRegistrar = Boto(files, tr, "BotoRegistrar", "Registrar", FONT);
+        Button bHistorial = Boto(files, tr, "BotoHistorial", "Historial", FONT);
+        TMP_Text textoResultado = Text(panell, "TextoResultado", "", 36, TextAlignmentOptions.Midline);
+        Estirar(textoResultado.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(MARGE, -ALCADA_CAPCALERA), new Vector2(-MARGE, -280));
+        textoResultado.enableAutoSizing = true; textoResultado.fontSizeMin = 24; textoResultado.fontSizeMax = 36;
+
+        // Cos amb scroll: parametres del vol + llista de destinacions
+        GameObject scroll = DefaultControls.CreateScrollView(ur);
+        Configurar(scroll, panell, "Cos");
+        Estirar((RectTransform)scroll.transform, Vector2.zero, new Vector2(1, 1), new Vector2(0, 0), new Vector2(0, -ALCADA_CAPCALERA));
         ScrollRect sr = scroll.GetComponent<ScrollRect>();
         sr.horizontal = false;
+        sr.scrollSensitivity = 30;
         if (sr.horizontalScrollbar != null) Object.DestroyImmediate(sr.horizontalScrollbar.gameObject);
         sr.horizontalScrollbar = null;
-        scroll.GetComponent<Image>().color = new Color(0, 0, 0, 0.55f);
+        if (sr.verticalScrollbar != null) Object.DestroyImmediate(sr.verticalScrollbar.gameObject);
+        sr.verticalScrollbar = null;
+        scroll.GetComponent<Image>().color = new Color(0, 0, 0, 0);
+        RectTransform viewport = sr.viewport;
+        viewport.anchorMin = Vector2.zero; viewport.anchorMax = Vector2.one;
+        viewport.offsetMin = Vector2.zero; viewport.offsetMax = Vector2.zero;
         RectTransform contingut = sr.content;
-        Object.DestroyImmediate(contingut.GetComponent<Image>());
         foreach (Transform fill in contingut) Object.DestroyImmediate(fill.gameObject);
-        contingut.anchorMin = new Vector2(0, 1); contingut.anchorMax = new Vector2(1, 1); contingut.pivot = new Vector2(0, 1);
-        contingut.sizeDelta = Vector2.zero;
-        TMP_Text textConversa = Text(contingut, "TextoConversa", "", 16, new Vector2(0, 1), Vector2.zero, Vector2.zero, TextAlignmentOptions.TopLeft);
-        RectTransform rtc = textConversa.rectTransform;
-        rtc.anchorMin = new Vector2(0, 1); rtc.anchorMax = new Vector2(1, 1); rtc.pivot = new Vector2(0, 1);
-        rtc.offsetMin = new Vector2(6, 0); rtc.offsetMax = new Vector2(-6, 0);
-        ContentSizeFitter csf = textConversa.gameObject.AddComponent<ContentSizeFitter>();
-        csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-        // el contingut ha de seguir l'alcada del text
-        ContentSizeFitter csfC = contingut.gameObject.AddComponent<ContentSizeFitter>();
-        csfC.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-        contingut.gameObject.AddComponent<VerticalLayoutGroup>().childForceExpandHeight = false;
-        TMP_InputField inputXat = Colocar(TMP_DefaultControls.CreateInputField(tr), c, "InputXat", new Vector2(0, 0), new Vector2(10, 66), new Vector2(340, 36)).GetComponent<TMP_InputField>();
-        inputXat.placeholder.GetComponent<TMP_Text>().text = "Pregunta a l'assistent...";
-        GameObject bEnviarGo = Colocar(TMP_DefaultControls.CreateButton(tr), c, "BotoEnviarXat", new Vector2(0, 0), new Vector2(355, 66), new Vector2(85, 36));
-        bEnviarGo.GetComponentInChildren<TMP_Text>().text = "Enviar";
-        GameObject bNovaGo = Colocar(TMP_DefaultControls.CreateButton(tr), c, "BotoNovaConversa", new Vector2(0, 0), new Vector2(10, 338), new Vector2(140, 28));
-        bNovaGo.GetComponentInChildren<TMP_Text>().text = "Nova conversa";
-        bNovaGo.GetComponentInChildren<TMP_Text>().fontSize = 14;
-        xat.campPregunta = inputXat;
-        xat.botoEnviar = bEnviarGo.GetComponent<Button>();
-        xat.botoNovaConversa = bNovaGo.GetComponent<Button>();
-        xat.textConversa = textConversa;
-        xat.textoResultado = textoResultado;
-        UnityEventTools.AddPersistentListener(xat.botoEnviar.onClick, xat.EnviarPregunta);
-        UnityEventTools.AddPersistentListener(xat.botoNovaConversa.onClick, xat.NovaConversa);
+        contingut.anchorMin = new Vector2(0, 1); contingut.anchorMax = new Vector2(1, 1); contingut.pivot = new Vector2(0.5f, 1);
+        contingut.sizeDelta = Vector2.zero; contingut.anchoredPosition = Vector2.zero;
+        VerticalLayoutGroup vl = contingut.gameObject.AddComponent<VerticalLayoutGroup>();
+        vl.padding = new RectOffset((int)MARGE, (int)MARGE, 10, 60);
+        vl.spacing = 18; vl.childControlWidth = true; vl.childControlHeight = true;
+        vl.childForceExpandWidth = true; vl.childForceExpandHeight = false;
+        contingut.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
-        // 4. Referencies (camps privats [SerializeField]) i OnClick persistents
-        SerializedObject soMapa = new SerializedObject(mapa);
-        soMapa.FindProperty("tileMapPrefab").objectReferenceValue = tileMap;
-        soMapa.FindProperty("mapaRoot").objectReferenceValue = mapaRoot.transform;
-        soMapa.ApplyModifiedPropertiesWithoutUndo();
+        Titol(contingut, "TitolParametres", "Paràmetres del vol");
+        TMP_Dropdown dropdown = TMP_DefaultControls.CreateDropdown(tr).GetComponent<TMP_Dropdown>();
+        Configurar(dropdown.gameObject, contingut, "DropdownAerolinea");
+        Alcada(dropdown.gameObject, ALCADA_CONTROL);
+        EstilDropdown(dropdown);
+        TMP_InputField inputTarifa = TMP_DefaultControls.CreateInputField(tr).GetComponent<TMP_InputField>();
+        Configurar(inputTarifa.gameObject, contingut, "InputTarifa");
+        Alcada(inputTarifa.gameObject, ALCADA_CONTROL);
+        EstilInput(inputTarifa, "Tarifa base (USD)");
+        inputTarifa.contentType = TMP_InputField.ContentType.DecimalNumber;
+        TMP_Text etiquetaMes = Text(contingut, "EtiquetaMes", "Mes: 7", FONT, TextAlignmentOptions.MidlineLeft);
+        Alcada(etiquetaMes.gameObject, 60);
+        Slider slider = DefaultControls.CreateSlider(ur).GetComponent<Slider>();
+        Configurar(slider.gameObject, contingut, "SliderMes");
+        Alcada(slider.gameObject, 70);
+        slider.minValue = 1; slider.maxValue = 12; slider.wholeNumbers = true; slider.value = 7;
+        RectTransform maneta = slider.handleRect;
+        if (maneta != null) maneta.sizeDelta = new Vector2(60, 0);
 
+        Titol(contingut, "TitolDestins", "Destinacions (toca per veure la ruta)");
+        RectTransform llista = Rect("LlistaDestins", contingut);
+        VerticalLayoutGroup vll = llista.gameObject.AddComponent<VerticalLayoutGroup>();
+        vll.spacing = 12; vll.childControlWidth = true; vll.childControlHeight = true;
+        vll.childForceExpandWidth = true; vll.childForceExpandHeight = false;
+        llista.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        Button plantilla = Boto(llista, tr, "PlantillaDestino", "Ciutat (IATA)", FONT);
+        plantilla.GetComponent<Image>().color = new Color(1, 1, 1, 0.12f);
+        TMP_Text tp = plantilla.GetComponentInChildren<TMP_Text>();
+        tp.alignment = TextAlignmentOptions.MidlineLeft; tp.margin = new Vector4(30, 0, 30, 0); tp.color = Color.white;
+        Alcada(plantilla.gameObject, 100);
+        plantilla.gameObject.SetActive(false);
+
+        // 4. Referencies (camps privats [SerializeField]) i esdeveniments persistents
         SerializedObject soApi = new SerializedObject(api);
-        soApi.FindProperty("mapaRoot").objectReferenceValue = mapaRoot.transform;
-        soApi.FindProperty("destinoPrefab").objectReferenceValue = destino;
-        soApi.FindProperty("puntoRutaPrefab").objectReferenceValue = punto;
+        soApi.FindProperty("globus").objectReferenceValue = globus;
+        soApi.FindProperty("control").objectReferenceValue = control;
+        soApi.FindProperty("panell").objectReferenceValue = arrossegable;
         soApi.FindProperty("textoInfo").objectReferenceValue = textoInfo;
         soApi.FindProperty("textoResultado").objectReferenceValue = textoResultado;
+        soApi.FindProperty("textoEstat").objectReferenceValue = textoEstat;
         soApi.FindProperty("dropdownAerolinea").objectReferenceValue = dropdown;
         soApi.FindProperty("inputTarifa").objectReferenceValue = inputTarifa;
         soApi.FindProperty("sliderMes").objectReferenceValue = slider;
+        soApi.FindProperty("etiquetaMes").objectReferenceValue = etiquetaMes;
+        soApi.FindProperty("inputUrl").objectReferenceValue = inputUrl;
+        soApi.FindProperty("panellConnexio").objectReferenceValue = conn.gameObject;
+        soApi.FindProperty("llistaDestins").objectReferenceValue = llista;
+        soApi.FindProperty("plantillaDestino").objectReferenceValue = plantilla;
         soApi.ApplyModifiedPropertiesWithoutUndo();
 
         UnityEventTools.AddPersistentListener(bPredir.onClick, api.Predir);
         UnityEventTools.AddPersistentListener(bRegistrar.onClick, api.Registrar);
         UnityEventTools.AddPersistentListener(bHistorial.onClick, api.VeureHistorial);
-        UnityEventTools.AddPersistentListener(inputUrl.onEndEdit, api.CanviarUrl);
+        UnityEventTools.AddPersistentListener(bConnectar.onClick, api.Connectar);
+        UnityEventTools.AddPersistentListener(bConfig.onClick, api.AlternarConnexio);
+        UnityEventTools.AddPersistentListener(inputUrl.onSubmit, api.CanviarUrl);
+        UnityEventTools.AddPersistentListener(slider.onValueChanged, api.CanviarMes);
 
         // 5. Android: l'API local es http (sense HTTPS)
         PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;
 
         // 5b. Realitat augmentada amb Vuforia (nomes a l'escena AR)
-        if (ar) MuntarVuforia(mapaRoot.transform, cam.gameObject);
+        if (ar) MuntarVuforia(globusGo.transform, cam.gameObject);
 
         // 6. Guardar escena i afegir-la al Build (la AR primera: es la que es vol al mobil)
         string path = ar ? ESCENA_AR : ESCENA;
         EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene(), path);
         bool teAr = File.Exists(ESCENA_AR), teNormal = File.Exists(ESCENA);
-        var llista = new System.Collections.Generic.List<EditorBuildSettingsScene>();
-        if (teAr) llista.Add(new EditorBuildSettingsScene(ESCENA_AR, true));
-        if (teNormal) llista.Add(new EditorBuildSettingsScene(ESCENA, true));
-        EditorBuildSettings.scenes = llista.ToArray();
+        var llistaEscenes = new System.Collections.Generic.List<EditorBuildSettingsScene>();
+        if (teAr) llistaEscenes.Add(new EditorBuildSettingsScene(ESCENA_AR, true));
+        if (teNormal) llistaEscenes.Add(new EditorBuildSettingsScene(ESCENA, true));
+        EditorBuildSettings.scenes = llistaEscenes.ToArray();
         AssetDatabase.SaveAssets();
         Debug.Log("RAIA: escena creada a " + path);
     }
 
     // ---------- Vuforia (SDK 11.4.4): fa el mateix que els menus GameObject > Vuforia Engine ----------
-    static void MuntarVuforia(Transform mapaRoot, GameObject cameraNormal)
+    static void MuntarVuforia(Transform globus, GameObject cameraNormal)
     {
         // Treiem la Main Camera (el PDF "First AR App": desactivar Main Camera i afegir ARCamera)
         UnityEngine.Object.DestroyImmediate(cameraNormal);
@@ -217,12 +302,12 @@ public static class CrearEscenaVuelos
         so.FindProperty("mTrackableName").stringValue = "RAIA_target";
         so.ApplyModifiedPropertiesWithoutUndo();
 
-        // MapaRoot fill de l'ImageTarget: el mapa esta al pla XY i el target al pla XZ => rotacio X = 90.
-        // 8 tiles = 8 unitats => escala = amplada del target / 8
-        mapaRoot.SetParent(target.transform, false);
-        mapaRoot.localPosition = Vector3.zero;
-        mapaRoot.localRotation = Quaternion.Euler(90, 0, 0);
-        mapaRoot.localScale = Vector3.one * (AMPLADA_TARGET / 8f);
+        // El globus sura sobre el target (pla XZ, normal +Y): diametre = 0.9 x amplada del target.
+        // GlobusControl el fa mirar sempre cap a la camera i permet fer zoom fins a x3.
+        globus.SetParent(target.transform, false);
+        globus.localPosition = new Vector3(0, 0.6f * AMPLADA_TARGET, 0);
+        globus.localRotation = Quaternion.identity;
+        globus.localScale = Vector3.one * (0.45f * AMPLADA_TARGET);
         // La llicencia NO s'escriu aqui: s'enganxa a ARCamera > Open Vuforia Engine configuration > License Key.
     }
 
@@ -240,18 +325,45 @@ public static class CrearEscenaVuelos
         EditorApplication.Exit(0);
     }
 
-    // ---------- ajudes ----------
+    // Les dues escenes d'un cop
+    public static void CrearTotesBatch()
+    {
+        Crear();
+        CrearAR();
+        EditorApplication.Exit(0);
+    }
+
+    // ---------- ajudes: assets ----------
     static Sprite Skin(string nom) { return AssetDatabase.GetBuiltinExtraResource<Sprite>("UI/Skin/" + nom); }
 
     static Material MaterialUnlit(string nom, Color color)
     {
         string path = CARPETA_MATERIALS + "/" + nom + ".mat";
-        Material existent = AssetDatabase.LoadAssetAtPath<Material>(path);
-        if (existent != null) return existent;
-        Material m = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
+        Material m = AssetDatabase.LoadAssetAtPath<Material>(path);
+        if (m == null)
+        {
+            m = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
+            AssetDatabase.CreateAsset(m, path);
+        }
         m.color = color;
-        AssetDatabase.CreateAsset(m, path);
-        return AssetDatabase.LoadAssetAtPath<Material>(path);
+        EditorUtility.SetDirty(m);
+        return m;
+    }
+
+    static Material MaterialTerra()
+    {
+        TextureImporter ti = (TextureImporter)AssetImporter.GetAtPath(TEXTURA_TERRA);
+        if (ti == null) throw new System.Exception("Falta la textura de la Terra: " + TEXTURA_TERRA);
+        ti.wrapModeU = TextureWrapMode.Repeat;
+        ti.wrapModeV = TextureWrapMode.Clamp;
+        ti.mipmapEnabled = true;
+        ti.maxTextureSize = 2048;
+        ti.npotScale = TextureImporterNPOTScale.None;
+        ti.SaveAndReimport();
+        Material m = MaterialUnlit("Terra", Color.white);
+        m.mainTexture = AssetDatabase.LoadAssetAtPath<Texture2D>(TEXTURA_TERRA);
+        EditorUtility.SetDirty(m);
+        return m;
     }
 
     static GameObject GuardarPrefab(GameObject go, string nom)
@@ -262,50 +374,112 @@ public static class CrearEscenaVuelos
         return prefab;
     }
 
-    static GameObject CrearTileMapPrefab()
-    {
-        GameObject q = GameObject.CreatePrimitive(PrimitiveType.Quad);
-        q.name = "TileMap";
-        Object.DestroyImmediate(q.GetComponent<MeshCollider>());   // els tiles no han de tapar els clics
-        q.GetComponent<MeshRenderer>().sharedMaterial = MaterialUnlit("TileMap", Color.white);
-        return GuardarPrefab(q, "TileMap");
-    }
-
-    static GameObject CrearEsferaPrefab(string nom, float escala, Color color, bool collider)
+    // Marcadors sense collider: la seleccio es fa per distancia en pantalla (GlobusControl)
+    static GameObject CrearEsferaPrefab(string nom, Color color, bool esDestino)
     {
         GameObject s = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         s.name = nom;
-        s.transform.localScale = Vector3.one * escala;
+        Object.DestroyImmediate(s.GetComponent<SphereCollider>());
         s.GetComponent<MeshRenderer>().sharedMaterial = MaterialUnlit(nom, color);
-        if (!collider) Object.DestroyImmediate(s.GetComponent<SphereCollider>());
-        if (nom == "Destino") s.AddComponent<DestinoScript>();
-        else s.AddComponent<RoutePointScript>();
+        if (esDestino) s.AddComponent<DestinoScript>();
         return GuardarPrefab(s, nom);
     }
 
-    static GameObject Colocar(GameObject go, Transform pare, string nom, Vector2 ancora, Vector2 pos, Vector2 mida)
+    // ---------- ajudes: UI ----------
+    static RectTransform Rect(string nom, Transform pare)
+    {
+        GameObject go = new GameObject(nom, typeof(RectTransform));
+        go.transform.SetParent(pare, false);
+        return (RectTransform)go.transform;
+    }
+
+    static RectTransform Panell(string nom, Transform pare, Color color)
+    {
+        RectTransform rt = Rect(nom, pare);
+        Image img = rt.gameObject.AddComponent<Image>();
+        img.sprite = Skin("UISprite.psd");
+        img.type = Image.Type.Sliced;
+        img.color = color;
+        return rt;
+    }
+
+    static void Estirar(RectTransform rt, Vector2 min, Vector2 max, Vector2 offsetMin, Vector2 offsetMax)
+    {
+        rt.anchorMin = min; rt.anchorMax = max;
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.offsetMin = offsetMin; rt.offsetMax = offsetMax;
+    }
+
+    static void Configurar(GameObject go, Transform pare, string nom)
     {
         go.name = nom;
         go.transform.SetParent(pare, false);
-        RectTransform rt = go.GetComponent<RectTransform>();
-        rt.anchorMin = ancora; rt.anchorMax = ancora; rt.pivot = ancora;
-        rt.anchoredPosition = pos; rt.sizeDelta = mida;
-        return go;
     }
 
-    static TMP_Text Text(Transform pare, string nom, string text, float mida, Vector2 ancora, Vector2 pos, Vector2 size, TextAlignmentOptions alin)
+    static void Alcada(GameObject go, float alcada)
+    {
+        LayoutElement le = go.GetComponent<LayoutElement>();
+        if (le == null) le = go.AddComponent<LayoutElement>();   // ?? no serveix amb objectes de Unity (fals null)
+        le.minHeight = alcada; le.preferredHeight = alcada;
+    }
+
+    static TMP_Text Text(Transform pare, string nom, string text, float mida, TextAlignmentOptions alin)
     {
         GameObject go = new GameObject(nom, typeof(RectTransform), typeof(TextMeshProUGUI));
-        Colocar(go, pare, nom, ancora, pos, size);
+        go.transform.SetParent(pare, false);
         TMP_Text t = go.GetComponent<TMP_Text>();
         t.text = text; t.fontSize = mida; t.alignment = alin; t.color = Color.white;
+        t.raycastTarget = false;
         return t;
     }
 
-    static Button Boto(Transform pare, TMP_DefaultControls.Resources r, string nom, string text, Vector2 pos)
+    static void Titol(Transform pare, string nom, string text)
     {
-        GameObject go = Colocar(TMP_DefaultControls.CreateButton(r), pare, nom, new Vector2(1, 1), pos, new Vector2(290, 46));
-        go.GetComponentInChildren<TMP_Text>().text = text;
+        TMP_Text t = Text(pare, nom, text, 36, TextAlignmentOptions.BottomLeft);
+        t.color = new Color(0.65f, 0.75f, 0.95f);
+        t.fontStyle = FontStyles.Bold;
+        Alcada(t.gameObject, 70);
+    }
+
+    static Button Boto(Transform pare, TMP_DefaultControls.Resources r, string nom, string text, float mida)
+    {
+        GameObject go = TMP_DefaultControls.CreateButton(r);
+        Configurar(go, pare, nom);
+        go.GetComponent<Image>().color = ColorBoto;
+        TMP_Text t = go.GetComponentInChildren<TMP_Text>();
+        t.text = text; t.fontSize = mida; t.color = Color.white;
+        t.enableAutoSizing = true; t.fontSizeMin = 22; t.fontSizeMax = mida;
         return go.GetComponent<Button>();
+    }
+
+    static void EstilInput(TMP_InputField input, string placeholder)
+    {
+        input.textComponent.fontSize = FONT;
+        TMP_Text ph = input.placeholder.GetComponent<TMP_Text>();
+        ph.text = placeholder; ph.fontSize = FONT;
+        input.text = "";
+        // l'area de text ocupa tot el camp amb marge
+        RectTransform area = (RectTransform)input.textViewport;
+        if (area != null) { area.offsetMin = new Vector2(24, 8); area.offsetMax = new Vector2(-24, -8); }
+    }
+
+    static void EstilDropdown(TMP_Dropdown d)
+    {
+        d.captionText.fontSize = FONT;
+        d.itemText.fontSize = FONT;
+        RectTransform caption = d.captionText.rectTransform;
+        caption.offsetMin = new Vector2(24, caption.offsetMin.y);
+        RectTransform plantilla = d.template;
+        plantilla.sizeDelta = new Vector2(plantilla.sizeDelta.x, 600);
+        Toggle item = plantilla.GetComponentInChildren<Toggle>(true);
+        if (item != null)
+        {
+            RectTransform it = (RectTransform)item.transform;
+            it.sizeDelta = new Vector2(it.sizeDelta.x, ALCADA_CONTROL);
+            RectTransform contingut = (RectTransform)it.parent;
+            contingut.sizeDelta = new Vector2(contingut.sizeDelta.x, ALCADA_CONTROL + 8);
+        }
+        RectTransform fletxa = d.transform.Find("Arrow") as RectTransform;
+        if (fletxa != null) { fletxa.sizeDelta = new Vector2(50, 50); fletxa.anchoredPosition = new Vector2(-40, 0); }
     }
 }

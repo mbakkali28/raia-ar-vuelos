@@ -5,15 +5,15 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 
-// Proves de PlayMode sobre l'escena real (Assets/Scenes/Vuelos.unity).
+// Proves de PlayMode sobre les escenes reals (Assets/Scenes/Vuelos.unity i VuelosAR.unity).
 // Cal l'API en marxa a 127.0.0.1:8001 per a les proves "AmbApi".
 public class VuelosPlayTests
 {
-    IEnumerator CarregarEscena(string urlApi)
+    IEnumerator CarregarEscena(string escena, string urlApi)
     {
         PlayerPrefs.DeleteKey("ultimo_destino");
         PlayerPrefs.SetString("api_url", urlApi);
-        yield return SceneManager.LoadSceneAsync("Vuelos", LoadSceneMode.Single);
+        yield return SceneManager.LoadSceneAsync(escena, LoadSceneMode.Single);
         yield return null;
     }
 
@@ -26,45 +26,135 @@ public class VuelosPlayTests
         Assert.IsTrue(cond(), "Temps d'espera esgotat");
     }
 
-    [UnityTest]
-    public IEnumerator AmbApi_ClicDestino_DibuixaTrajectoria_IPrediu()
+    static object Camp(Component c, string nom)
     {
-        yield return CarregarEscena("http://127.0.0.1:8001");
+        return c.GetType().GetField(nom).GetValue(c);
+    }
+
+    static object Cridar(Component c, string metode, params object[] args)
+    {
+        return c.GetType().GetMethod(metode).Invoke(c, args);
+    }
+
+    static Vector3 Esfera(double lat, double lon)
+    {
+        System.Type geo = System.Type.GetType("GeoUtil, Assembly-CSharp", true);
+        return (Vector3)geo.GetMethod("LatLonToEsfera").Invoke(null, new object[] { lat, lon, 1f });
+    }
+
+    [UnityTest]
+    public IEnumerator Escena_SenseXatNiAtribucio_AmbGlobusIPanell()
+    {
+        LogAssert.ignoreFailingMessages = true;
+        yield return CarregarEscena("Vuelos", "http://127.0.0.1:9");
+        foreach (string nom in new[] { "Atribucio", "ScrollXat", "InputXat", "BotoEnviarXat", "BotoNovaConversa", "TileMap", "MapaRoot" })
+            Assert.IsNull(GameObject.Find(nom), nom + " no hauria d'existir");
+        foreach (TMP_Text t in Object.FindObjectsByType<TMP_Text>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            StringAssert.DoesNotContain("OpenStreetMap", t.text);
+        Assert.IsNull(System.Type.GetType("ClientXatApi, Assembly-CSharp"), "el client de xat s'ha d'haver esborrat");
+
+        GameObject terra = GameObject.Find("Terra");
+        Assert.IsNotNull(terra, "globus");
+        Assert.Greater(terra.GetComponent<MeshFilter>().sharedMesh.vertexCount, 1000);
+        Assert.IsNotNull(terra.GetComponent<MeshRenderer>().sharedMaterial.mainTexture, "textura de la Terra");
+        Assert.IsNotNull(GameObject.Find("Panell"));
+        Assert.IsNotNull(GameObject.Find("Nansa").GetComponent("PanellArrossegable"));
+    }
+
+    [UnityTest]
+    public IEnumerator Panell_EsPlegaIEsDesplega()
+    {
+        LogAssert.ignoreFailingMessages = true;
+        yield return CarregarEscena("Vuelos", "http://127.0.0.1:9");
+        RectTransform panell = (RectTransform)GameObject.Find("Panell").transform;
+        Component arr = GameObject.Find("Nansa").GetComponent("PanellArrossegable");
+        yield return Esperar(() => panell.anchoredPosition.y < -100f, 5f);   // comenca plegat
+        float plegat = panell.anchoredPosition.y;
+        Cridar(arr, "Obrir");
+        yield return Esperar(() => Mathf.Abs(panell.anchoredPosition.y) < 0.5f, 5f);
+        Cridar(arr, "Plegar");
+        yield return Esperar(() => Mathf.Abs(panell.anchoredPosition.y - plegat) < 0.5f, 5f);
+    }
+
+    [UnityTest]
+    public IEnumerator SenseApi_MostraErrorIObreLaConfiguracio()
+    {
+        LogAssert.ignoreFailingMessages = true;   // els Debug.LogError d'error de xarxa son esperats
+        yield return CarregarEscena("Vuelos", "http://127.0.0.1:9");   // port sense API
+        yield return Esperar(() => Text("TextoInfo").text.Contains("Error API"));
+        Debug.Log("SENSE API: " + Text("TextoInfo").text);
+        StringAssert.Contains("Sense connexió", Text("TextoEstat").text);
+        Assert.IsNotNull(GameObject.Find("PanellConnexio"), "la configuracio de la URL ha de quedar visible");
+
+        GameObject.Find("Gestor").SendMessage("Predir");
+        yield return null;
+        Assert.IsNotEmpty(Text("TextoResultado").text);
+        PlayerPrefs.DeleteKey("api_url");
+    }
+
+    [UnityTest]
+    public IEnumerator AmbApi_UrlSenseHttp_Connecta()
+    {
+        LogAssert.ignoreFailingMessages = true;
+        yield return CarregarEscena("Vuelos", "http://127.0.0.1:9");
+        yield return Esperar(() => Text("TextoInfo").text.Contains("Error API"));
+        // L'usuari escriu l'adreca com al navegador del mobil: sense http:// i amb espais
+        GameObject.Find("Gestor").SendMessage("CanviarUrl", " 127.0.0.1:8001/ ");
+        yield return Esperar(() => Text("TextoInfo").text.Contains("destinacions"));
+        StringAssert.Contains("Connectat", Text("TextoEstat").text);
+        Assert.AreEqual("http://127.0.0.1:8001", PlayerPrefs.GetString("api_url"));
+        Assert.IsNull(GameObject.Find("PanellConnexio"), "amb connexio la configuracio s'amaga");
+        PlayerPrefs.DeleteKey("api_url");
+    }
+
+    [UnityTest]
+    public IEnumerator AmbApi_SeleccionarDestino_DibuixaArcIPrediu()
+    {
+        yield return CarregarEscena("Vuelos", "http://127.0.0.1:8001");
         yield return Esperar(() => Text("TextoInfo").text.Contains("destinacions"));
         Debug.Log("INFO: " + Text("TextoInfo").text);
 
-        // 64 tiles carregats amb textura
-        int tiles = 0;
-        foreach (MeshRenderer mr in Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
-            if (mr.gameObject.name.StartsWith("TileMap") && mr.material.mainTexture != null) tiles++;
-        Assert.AreEqual(64, tiles, "tiles amb textura");
+        GameObject gestor = GameObject.Find("Gestor");
+        Component api = gestor.GetComponent("VuelosApi");
+        int nLlista = (int)api.GetType().GetProperty("NombreDestinsLlista").GetValue(api);
+        int nMarcadors = 0;
+        foreach (Component d in Object.FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None))
+            if (d.GetType().Name == "DestinoScript") nMarcadors++;
+        Assert.Greater(nMarcadors, 0);
+        Assert.AreEqual(nMarcadors, nLlista, "un boto a la llista per cada destinacio");
 
-        // Clic real sobre el destino NYC (el mateix OnMouseDown de DestinoScript)
         GameObject nyc = GameObject.Find("NEW YORK");
         Assert.IsNotNull(nyc);
-        nyc.SendMessage("OnMouseDown");
+        Component ds = nyc.GetComponent("DestinoScript");
+        string iata = (string)Camp(ds, "iata");
+        gestor.SendMessage("SeleccionarDestino", iata);
         yield return Esperar(() => Text("TextoInfo").text.Contains("km"));
-        Debug.Log("INFO despres del clic: " + Text("TextoInfo").text);
+        Debug.Log("INFO despres de seleccionar: " + Text("TextoInfo").text);
+        StringAssert.StartsWith("MAD - ", Text("TextoInfo").text);
 
-        var ruta = new System.Collections.Generic.List<Transform>();
-        foreach (Transform t in Object.FindObjectsByType<Transform>(FindObjectsSortMode.None))
-            if (t.name.StartsWith("PuntoRuta")) ruta.Add(t);
-        ruta.Sort((p, q) => p.GetSiblingIndex().CompareTo(q.GetSiblingIndex()));   // ordre de creacio
-        Assert.AreEqual(40, ruta.Count, "punts de la trajectoria");
-        // El primer punt es Madrid: tile (3,3) => x en (0,0.5), y en (0,0.5) aprox
-        Vector3 primer = ruta[0].localPosition;
-        Debug.Log("Madrid local = " + primer);
-        Assert.That(primer.x, Is.InRange(0.30f, 0.50f));
-        Assert.That(primer.y, Is.InRange(0.40f, 0.50f));
-        // L'ultim punt es Nova York: tile (2,3): x entre -1.5 i -0.5, y entre 0 i 0.5
-        Vector3 ultim = ruta[ruta.Count - 1].localPosition;
-        Debug.Log("NYC local = " + ultim);
-        Assert.That(ultim.x, Is.InRange(-1.5f, -0.5f));
-        Assert.That(ultim.y, Is.InRange(0.0f, 0.5f));
+        LineRenderer ruta = GameObject.Find("Ruta").GetComponent<LineRenderer>();
+        Assert.AreEqual(40, ruta.positionCount, "punts de l'arc");
+        Assert.IsFalse(ruta.useWorldSpace);
+        // primer punt a Madrid, ultim a la destinacio, mig elevat sobre la superficie
+        Vector3 primer = ruta.GetPosition(0), ultim = ruta.GetPosition(39), mig = ruta.GetPosition(20);
+        Assert.Greater(Vector3.Dot(primer.normalized, Esfera(40.47, -3.56)), 0.999f, "inici a MAD");
+        float lat = (float)Camp(ds, "latObject"), lon = (float)Camp(ds, "lonObject");
+        Assert.Greater(Vector3.Dot(ultim.normalized, Esfera(lat, lon)), 0.999f, "final a la destinacio");
+        Assert.Greater(mig.magnitude, 1.05f, "l'arc s'aixeca sobre el globus");
+
+        // El globus gira fins que la ruta queda de cara a la camera i el toc tria la ciutat
+        Component control = GameObject.Find("Globus").GetComponent("GlobusControl");
+        yield return new WaitForSeconds(2f);
+        Assert.Less(Vector3.Dot(nyc.transform.position - GameObject.Find("Terra").transform.position, Vector3.forward), 0f,
+            "NYC ha de quedar a la cara visible");
+        Vector3 s = Camera.main.WorldToScreenPoint(nyc.transform.position);
+        Component triat = (Component)Cridar(control, "DestinoMesProper", new Vector2(s.x + 5, s.y - 5));
+        Assert.IsNotNull(triat);
+        Assert.AreEqual(iata, Camp(triat, "iata"));
 
         // Predir amb tarifa alta i baixa
         TMP_InputField input = GameObject.Find("InputTarifa").GetComponent<TMP_InputField>();
-        GameObject gestor = GameObject.Find("Gestor");
+        yield return Esperar(() => input.text != "");
         input.text = "1800";
         gestor.SendMessage("Predir");
         yield return Esperar(() => Text("TextoResultado").text.Contains("P(premium)"));
@@ -80,40 +170,21 @@ public class VuelosPlayTests
     }
 
     [UnityTest]
-    public IEnumerator SenseApi_MostraMissatgeDError_SenseExcepcio()
-    {
-        LogAssert.ignoreFailingMessages = true;   // els Debug.LogError d'error de xarxa son esperats
-        yield return CarregarEscena("http://127.0.0.1:9");   // port sense API
-        yield return Esperar(() => Text("TextoInfo").text.Contains("Error API"));
-        Debug.Log("SENSE API: " + Text("TextoInfo").text);
-
-        GameObject.Find("Gestor").SendMessage("Predir");
-        yield return null;
-        Debug.Log("Predir sense API: " + Text("TextoResultado").text);
-        Assert.IsNotEmpty(Text("TextoResultado").text);
-        PlayerPrefs.DeleteKey("api_url");
-    }
-
-    [UnityTest]
-    public IEnumerator EscenaAR_MapaEsFillDelImageTarget_ITumbat()
+    public IEnumerator EscenaAR_GlobusFillDelImageTarget_IGran()
     {
         LogAssert.ignoreFailingMessages = true;   // sense llicencia Vuforia mostra errors d'inicialitzacio (esperat)
-        PlayerPrefs.DeleteKey("ultimo_destino");
-        PlayerPrefs.SetString("api_url", "http://127.0.0.1:8001");
-        yield return SceneManager.LoadSceneAsync("VuelosAR", LoadSceneMode.Single);
-        yield return null;
-        yield return Esperar(() => Text("TextoInfo").text.Contains("destinacions"));
-
-        GameObject mapa = GameObject.Find("MapaRoot");
-        Assert.AreEqual("ImageTarget", mapa.transform.parent.name);
+        yield return CarregarEscena("VuelosAR", "http://127.0.0.1:9");
+        GameObject globus = GameObject.Find("Globus");
+        Assert.AreEqual("ImageTarget", globus.transform.parent.name);
         Assert.IsNotNull(GameObject.Find("ARCamera"));
         Assert.IsNull(GameObject.Find("Main Camera"), "ha de quedar nomes l'ARCamera");
-        // El mapa ha de quedar tombat sobre el target: la normal dels tiles (-Z local) apunta cap amunt
-        Assert.Greater(Vector3.Dot(mapa.transform.TransformDirection(Vector3.back), Vector3.up), 0.99f);
-        Assert.AreEqual(1f / 8f, mapa.transform.localScale.x, 1e-4f);
-        int tiles = 0;
-        foreach (Transform t in mapa.transform) if (t.name.StartsWith("TileMap")) tiles++;
-        Assert.AreEqual(64, tiles);
-        Debug.Log("AR OK: MapaRoot fill de ImageTarget, " + tiles + " tiles, destinacions: " + Text("TextoInfo").text);
+        // diametre = 0.9 x amplada del target (abans el mapa sencer ocupava 1 target i les ciutats 0.015)
+        Assert.AreEqual(0.45f, globus.transform.localScale.x, 1e-4f);
+        Assert.Greater(globus.transform.localPosition.y, 0.45f, "el globus sura sobre el target");
+        Assert.IsNotNull(GameObject.Find("Terra"));
+        // el zoom el pot fer fins a x3
+        Component control = globus.GetComponent("GlobusControl");
+        Cridar(control, "CanviarZoom", 10f);
+        Assert.AreEqual(0.45f * 3f, globus.transform.localScale.x, 1e-3f);
     }
 }

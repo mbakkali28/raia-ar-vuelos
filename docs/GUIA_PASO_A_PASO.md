@@ -37,7 +37,7 @@ Arquitectura: `[Unity App - Android] ⇄ [API REST - Python] ⇄ [Streamlit App]
 
 
 - Dependencias: `requirements.txt` incluye `python-multipart` (los endpoints con `Form` y `UploadFile`), `matplotlib` y `seaborn`.
-- **Unity:** la URL por defecto es `http://127.0.0.1:8001`, pero si ya habías guardado una URL (`PlayerPrefs`, clave `api_url`) se conserva la antigua: reescribe el campo "URL API" con el puerto 8001.
+- **Unity:** la URL por defecto es `http://127.0.0.1:8001`, pero si ya habías guardado una URL (`PlayerPrefs`, clave `api_url`) se conserva la antigua: pulsa *Connexió* (arriba a la derecha), escribe la URL con el puerto 8001 y pulsa *Connectar*.
 
 ### Asistente IA (Ollama)
 
@@ -59,6 +59,8 @@ Los 3 tests de PlayMode de Unity (`unity/Assets/Tests/PlayMode/`, con la API en 
 ---
 
 ## Parte B. Unity: mapa, puntos, trayectoria y llamadas a la API (sin RA todavía)
+
+> **Versión actual:** la app ya no usa el mapa plano de tiles OSM ni el chat: muestra un globo 3D (textura NASA, `GlobusScript` + `GlobusControl`) con la UI para móvil (panel inferior arrastrable con la lista de destinos). Todo lo monta el menú **RAIA > Crear escena vuelos** / **Crear escena vuelos AR**. Los pasos B1-B3 de abajo describen cómo se hizo la primera versión a mano, con lo visto en clase.
 
 ### B0. Atajo: proyecto ya montado
 
@@ -119,7 +121,7 @@ La carpeta `unity/` es un proyecto Unity 6 (Universal 3D) ya creado con `JsonNet
 
 ### Móvil (Android)
 - *Player Settings > Other Settings > Allow downloads over HTTP = Always allowed* (Unity bloquea `http://` por defecto y la API local no tiene HTTPS).
-- El móvil y el PC en la misma wifi. En la caja "URL API" escribe `http://IP_DEL_PC:8001` (con `ipconfig`). `127.0.0.1` en el móvil sería el propio móvil. Se guarda con `PlayerPrefs`.
+- El móvil y el PC en la misma wifi. Pulsa *Connexió*, escribe `IP_DEL_PC:8001` (con `ipconfig`; el `http://` se añade solo; con Tailscale, la IP `100.x.y.z`) y pulsa *Connectar*. La barra de arriba dice si ha conectado. `127.0.0.1` en el móvil sería el propio móvil. Se guarda con `PlayerPrefs`.
 - Permite en el firewall del PC el puerto 8001.
 
 ---

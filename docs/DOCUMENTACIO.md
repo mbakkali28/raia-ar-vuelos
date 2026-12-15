@@ -15,15 +15,17 @@ Solo para entenderlo (no se entrega, salvo que se decida lo contrario). Para el 
 | `api/requirements.txt` | Se instala una sola vez y sirve para `api/` y `streamlit/`. Dependencias de la API y del panel (incluye `python-multipart`, `matplotlib`, `seaborn`). |
 | `datasets/MAD17.csv` | Dataset (224.729 filas, 2017, origen Madrid). Está en `.gitignore`. |
 | `RAIA_target.png` | Imagen del Image Target para imprimir o enseñar en pantalla. |
-| `unity/Assets/Scripts/GeoUtil.cs` | Slippy Map sin `Floor`: lat/lon → posición local en el mapa de 8×8 tiles. |
-| `unity/Assets/Scripts/MapaMundoScript.cs` | Instancia los 64 tiles (prefab `TileMap`) con su textura de `Resources`. |
-| `unity/Assets/Scripts/DestinoScript.cs` | Prefab clicable de cada ciudad. `OnMouseDown` avisa a `VuelosApi`. |
-| `unity/Assets/Scripts/RoutePointScript.cs` | Prefab de cada punto de la trayectoria. |
-| `unity/Assets/Scripts/VuelosApi.cs` | Cliente HTTP: carga destinos, detalle, trayectoria, predice, registra y pinta el historial. Guarda URL y último destino en `PlayerPrefs`. |
-| `unity/Assets/Editor/CrearEscenaVuelos.cs` | Menús `RAIA > Crear escena vuelos` y `Crear escena vuelos AR`: crean prefabs, escena, UI, referencias y la estructura Vuforia. |
-| `unity/Assets/Resources/TilesMundo/3/` | 64 tiles OSM del mundo a zoom 3. |
-| `unity/` | Proyecto Unity 6 (único): scripts, tiles, escenas `Vuelos` y `VuelosAR`, Vuforia 11.4.4 y JsonNet. Hay que volver a añadirlo en Unity Hub desde esta ruta. |
-| `unity/Assets/Tests/PlayMode/` | Tests de PlayMode (3) que cargan las escenas y las prueban contra la API en 8001. |
+| `unity/Assets/Scripts/GeoUtil.cs` | lat/lon ↔ punto de la esfera (radio 1, lat 0 / lon 0 hacia la cámara), rotación para poner una ciudad delante con el norte arriba y puntos del arco de la ruta. |
+| `unity/Assets/Scripts/GlobusScript.cs` | Genera el globo (esfera UV con textura equirectangular), pone los marcadores de destino y dibuja las rutas como arcos (`LineRenderer`). |
+| `unity/Assets/Scripts/GlobusControl.cs` | Gestos: arrastrar para girar, pellizcar para zoom (x0,5–x3), tocar para elegir la ciudad visible más cercana al dedo. En RA el globo siempre mira a la cámara. |
+| `unity/Assets/Scripts/DestinoScript.cs` | Datos de cada marcador de ciudad (IATA, nombre, lat, lon). |
+| `unity/Assets/Scripts/PanellArrossegable.cs` | Panel inferior arrastrable (plegado / abierto) del móvil. |
+| `unity/Assets/Scripts/ZonaSegura.cs` | Ajusta la UI a `Screen.safeArea` (notch, barra de navegación). |
+| `unity/Assets/Scripts/VuelosApi.cs` | Cliente HTTP: conexión (`/estat`), destinos (globo + lista del panel), detalle, trayectoria, predice, registra y pinta el historial. Normaliza la URL escrita (añade `http://`) y guarda URL y último destino en `PlayerPrefs`. |
+| `unity/Assets/Editor/CrearEscenaVuelos.cs` | Menús `RAIA > Crear escena vuelos` y `Crear escena vuelos AR`: crean prefabs, escena, UI móvil, referencias y la estructura Vuforia. |
+| `unity/Assets/Textures/terra_nasa.jpg` | Textura de la Tierra 2048×1024, NASA Blue Marble (dominio público). |
+| `unity/` | Proyecto Unity 6 (único): scripts, textura, escenas `Vuelos` y `VuelosAR`, Vuforia 11.4.4 y JsonNet. Hay que volver a añadirlo en Unity Hub desde esta ruta. |
+| `unity/Assets/Tests/PlayMode/` | Tests de PlayMode: URL (`ConnexioTests`), geometría del globo (`GlobusTests`) y escenas (`VuelosPlayTests`, los `AmbApi` necesitan la API en 8001). |
 | `api/tests/test_api.py` | 23 tests de pytest de la API con el MAD17 real (`python -m pytest api/tests`). |
 | `streamlit/tests/test_panel.py` | 10 tests `AppTest` del panel; necesitan la API en 8001 (`python -m pytest streamlit/tests`). |
 
@@ -88,7 +90,7 @@ Misma forma de petición y respuesta que en el backend original de Xavier (borra
 **Antes de la fusión (MAD17 real, 225 y 292 destinos):**
 - 1800 → PREMIUM (0,925), 250 → DISCOUNT_COACH (0,143) para NYC; LON, MIA y BUE también correctos. `/trayectoria/NYC` = 5768 km, 40 puntos. `/registrar` ×2 y `/historial` OK. `/destinos` → 292 destinos (97,59 % de pasajeros).
 - Backend de los compañeros por separado: `/metadata` `cargado:true`, 224.729 filas, AUC 0,911, umbral 0,3051.
-- Unity PlayMode (3 tests, headless, `-runTests -testPlatform PlayMode`, con 225 destinos): clic en NEW YORK → 5768 km y 40 puntos; 1800 → PREMIUM 92,7 %; 250 → TURISTA 14,9 %; API apagada → mensaje sin excepción; `VuelosAR` carga con `MapaRoot` hijo de `ImageTarget`, sin Main Camera, 64 tiles.
+- Unity PlayMode (3 tests, headless, `-runTests -testPlatform PlayMode`, con 225 destinos): clic en NEW YORK → 5768 km y 40 puntos; 1800 → PREMIUM 92,7 %; 250 → TURISTA 14,9 %; API apagada → mensaje sin excepción; `VuelosAR` carga con `MapaRoot` hijo de `ImageTarget`, sin Main Camera, 64 tiles. (Versión anterior al globo 3D; los tests actuales están en la tabla de ficheros.)
 - Con un CSV sintético se vio además que un destino inexistente da 404, uno sin coordenadas 404 y una aerolínea desconocida 400.
 
 ## Lo que NO está probado
@@ -103,7 +105,7 @@ Misma forma de petición y respuesta que en el backend original de Xavier (borra
 
 | Método y ruta | Entrada | Salida |
 |---|---|---|
-| `POST /xat` | JSON `{missatges:[{role:"user"\|"assistant", content}], vuelo?}`; `vuelo` tiene el cuerpo de `/predecir` (opcional). Es exactamente lo que envía `ClientXatApi.cs` de Unity (sin `vuelo`) | `{resposta}` |
+| `POST /xat` | JSON `{missatges:[{role:"user"\|"assistant", content}], vuelo?}`; `vuelo` tiene el cuerpo de `/predecir` (opcional). Lo usa el panel de Streamlit (Unity ya no tiene chat; antes lo enviaba `ClientXatApi.cs`, sin `vuelo`) | `{resposta}` |
 
 Errores: lista vacía, `content` vacío o `role` distinto de `user`/`assistant` → 422; contenido solo con espacios o último mensaje que no es de `user` → 400; `vuelo` con destino inexistente → 404 y aerolínea desconocida → 400 (de `/predecir`); Ollama caído, modelo sin descargar o respuesta vacía → 502. La instrucción de sistema la construye el backend (proyecto MAD17, Premium vs Discount Coach, variables, AUC y umbral actuales de `STATE`, y con `vuelo`: destino, probabilidad y clase). Variables de entorno opcionales: `OLLAMA_URL` (por defecto `http://127.0.0.1:11434/v1/`) y `OLLAMA_MODEL` (por defecto `llama3.2`). Requisito: `ollama serve` y `ollama pull llama3.2`.
 
@@ -123,8 +125,8 @@ Panel: página *Asistente IA* (historial en `st.session_state`, `st.chat_message
 |---|---|---|
 | `POST /xat` y página *Asistente IA* | `api/api.py` (sección 7), `streamlit/panel_vuelos.py` | **De clase:** `streamlit/xat_ollama/api.py` (cliente `OpenAI`/`APIError`, `MODEL`, `Missatge`, `EntradaXat`, validaciones 400, 502, `{"resposta"}`) y `app.py` (historial, `chat_message`, `chat_input`, spinner, errores, tiempo). Añadido por nosotros: instrucción de sistema del proyecto, campo `vuelo`, variables `OLLAMA_*` y mensajes en español. Docs: https://docs.ollama.com/api/openai-compatibility |
 | Trayectoria como arco de círculo máximo (interpolación esférica) | `api/api.py`, función `gran_circulo` | Fórmula estándar ("slerp"): https://en.wikipedia.org/wiki/Slerp , "Intermediate points on a great circle" en https://www.movable-type.co.uk/scripts/latlong.html y https://www.edwilliams.org/avform147.htm. Implementada a partir de la fórmula |
-| Latitud continua de Mercator sin `Floor` (mapa mundi) | `unity/Assets/Scripts/GeoUtil.cs` | Mismas fórmulas de Slippy Map de la profe sin `Math.Floor`: https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames |
-| Los 64 tiles de zoom 3 | `unity/Assets/Resources/TilesMundo/3/` | `tile.openstreetmap.org`. Política y atribución: https://operations.osmfoundation.org/policies/tiles/ (mostrar "© OpenStreetMap contributors") |
+| Coordenadas esféricas del globo | `unity/Assets/Scripts/GeoUtil.cs` | lat/lon → (cos·sin, sin, −cos·cos) y su inversa con `Asin`/`Atan2`: https://en.wikipedia.org/wiki/Spherical_coordinate_system |
+| Textura de la Tierra | `unity/Assets/Textures/terra_nasa.jpg` | NASA Blue Marble, *Land Surface, Shallow Water, and Shaded Topography* (dominio público, sin atribución obligatoria): https://commons.wikimedia.org/wiki/File:Land_shallow_topo_2048.jpg. Sustituye a los tiles de OpenStreetMap, que obligaban a mostrar "© OpenStreetMap contributors". |
 | Endpoints con modelo de datos (`BaseModel`, `HTTPException`) | `api/api.py` | https://fastapi.tiangolo.com/tutorial/body/ |
 | `st.map` | `streamlit/panel_vuelos.py` | https://docs.streamlit.io/develop/api-reference/charts/st.map |
 | `FindFirstObjectByType` | `unity/Assets/Scripts/DestinoScript.cs` | Unity 6: https://docs.unity3d.com/6000.0/Documentation/ScriptReference/Object.FindFirstObjectByType.html |
@@ -144,7 +146,7 @@ La carga y limpieza de `MAD17.csv`, las 8 variables, el Random Forest (`n_estima
 
 ### Coordenadas de `datasets/destinos.csv`
 
-- **Primeras 79 ciudades:** escritas de memoria y contrastadas con **GeoNames, fichero `cities15000`** (ciudades de más de 15.000 habitantes, licencia CC BY 4.0): https://download.geonames.org/export/dump/ y https://www.geonames.org/. Coinciden todas; diferencia máxima 14,7 km (Dubái), la mayoría por debajo de 5 km. A zoom 3 una unidad del mapa son unos 5.000 km, así que no se nota.
+- **Primeras 79 ciudades:** escritas de memoria y contrastadas con **GeoNames, fichero `cities15000`** (ciudades de más de 15.000 habitantes, licencia CC BY 4.0): https://download.geonames.org/export/dump/ y https://www.geonames.org/. Coinciden todas; diferencia máxima 14,7 km (Dubái), la mayoría por debajo de 5 km. En el globo (radio 1 ≈ 6.371 km) no se nota.
 - **149 destinos añadidos con el MAD17 real** (los siguientes por pasajeros; cobertura 63 % → 95,9 %): coordenadas de GeoNames `cities15000`, buscando la ciudad por nombre y país (p. ej. `TCI` = Santa Cruz de Tenerife, `ACE` = Arrecife, `EAP` = Basel). Aquí no hay contraste independiente porque la coordenada sale del propio GeoNames. Billund no está en `cities15000` y se omitió.
 - **Últimos 67 destinos añadidos** (últimas 67 líneas de `datasets/destinos.csv`, de `BLL` a `CUC`; cobertura final 97,59 %): coordenadas **aproximadas del centro de ciudad, escritas de memoria, NO comprobadas contra GeoNames**. Si se citan en un informe, hay que contrastarlas antes.
 - Los códigos IATA de ciudad como `LON`, `NYC` o `TYO` agrupan varios aeropuertos y se usa el centro de la ciudad. Se comprobó el país para no confundir ciudades homónimas (Santiago de Chile y Santiago de Compostela). No se usó OurAirports porque sus datos son por aeropuerto. La fuente a citar para los 228 primeros es GeoNames (CC BY 4.0).
