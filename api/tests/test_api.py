@@ -85,7 +85,7 @@ def test_registro(client, registro_tmp):
 # ---------------- S5: endpoints nuevos ----------------
 def test_quienes_somos(client):
     j = client.get("/quienes_somos").json()
-    assert {"titulo", "subtitulo", "que_hacemos", "casos_uso", "arquitectura"} <= set(j)
+    assert {"titulo", "que_hacemos", "casos_uso", "arquitectura"} <= set(j)
     assert {"titulo", "descripcion"} <= set(j["casos_uso"][0])
 
 
@@ -101,10 +101,41 @@ def test_predecir_vuelo(client, vuelo):
     r = client.post("/predecir_vuelo", json=vuelo)
     assert r.status_code == 200
     j = r.json()
+    assert j["modo"] == "cabina"
     assert {"clasificacion", "prediccion_binaria", "probabilidad", "umbral_optimo",
             "auc_rf", "explicacion"} <= set(j)
     assert j["clasificacion"] in ("CABINA PREMIUM (1)", "DISCOUNT COACH (0)")
     assert 0 <= j["probabilidad"] <= 1
+
+
+def test_predecir_vuelo_precio(client):
+    body = {k: v for k, v in AA.items() if k != "base_fare"}
+    body["cabina"] = 1
+    r = client.post("/predecir_vuelo", json=body)
+    assert r.status_code == 200
+    j = r.json()
+    assert j["modo"] == "precio"
+    assert {"cabina", "precio_base_estimado", "precio_total_estimado", "explicacion"} <= set(j)
+    assert j["precio_base_estimado"] > 0
+    assert j["precio_total_estimado"] == pytest.approx(j["precio_base_estimado"] + body["taxes"], abs=0.02)
+
+    body_bad = dict(body, cabina=2)
+    assert client.post("/predecir_vuelo", json=body_bad).status_code == 422
+
+    body_empty = {k: v for k, v in AA.items() if k != "base_fare"}
+    assert client.post("/predecir_vuelo", json=body_empty).status_code == 422
+
+
+def test_procesar_csv_bytes_semicolon():
+    csv_semi = (
+        "Itinerary;Destination City;Destination Region Name;Marketing Airline;Cabin Class;"
+        "Airline Share;Month;Passengers;Avg. Base Fare(USD);Avg. Total Fare(USD)\n"
+        "NON-STOP;LON;WESTERN EUROPE;IB;Business;25,5;7;100,0;500,5;620,5\n"
+    ).encode("utf-8")
+    df = api_mod.procesar_csv_bytes(csv_semi)
+    assert len(df) == 1
+    assert df["Premium_Cabin"].iloc[0] == 1
+    assert df["Taxes_USD"].iloc[0] == pytest.approx(120.0)
 
 
 @pytest.mark.parametrize("tipo", ["roc_sensibilidad", "comparativa_modelos", "matriz_importancia",

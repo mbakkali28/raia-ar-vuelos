@@ -52,8 +52,7 @@ def cargar_grafico(api, tipo, vuelo_json, ver):
 # ======================================================================
 if PAGINA == "Quiénes somos":
     info = get("/quienes_somos")
-    st.title(info["titulo"])
-    st.caption(info["subtitulo"])
+    st.title(info["titulo"])    
     st.subheader("¿Qué hacemos?")
     st.write(info["que_hacemos"])
     st.subheader("Casos de uso")
@@ -139,31 +138,59 @@ elif PAGINA == "Control del modelo":
 
 # ======================================================================
 elif PAGINA == "Predicción":
-    st.title("Predicción de cabina Premium")
+    st.title("Predicción de cabina o precio")
     df = pd.DataFrame(get("/destinos"))
     st.subheader("Destinos del dataset MAD17")
     st.map(df[["lat", "lon"]])
     st.dataframe(df[["iata", "ciudad", "pais", "region", "pasajeros", "pct_premium", "fuente"]], width="stretch")
 
-    st.subheader("Predecir y registrar un vuelo")
+    st.subheader("Simulador de vuelo")
+    modo = st.radio(
+        "¿Qué deseas deducir?",
+        ["Predecir tipo de cabina (a partir del precio)", "Deducir tarifa base (a partir de la cabina)"],
+        horizontal=True
+    )
+
     destino = st.selectbox("Destino", df["iata"].tolist())
     det = get(f"/destinos/{destino}")
+    region_dest = df.loc[df["iata"] == destino, "region"].iloc[0]
     aerolinea = st.selectbox("Aerolínea", det["aerolineas"])
     mes = st.slider("Mes", 1, 12, 7)
-    tarifa = st.number_input("Tarifa base (USD)", 10.0, 10000.0, float(det["tarifa_base"]))
-    body = {"destino": destino, "aerolinea": aerolinea, "escalas": det["escalas"], "mes": mes,
-            "tarifa_base": tarifa, "tasas": det["tasas"], "pasajeros": det["pasajeros"],
-            "cuota_aerolinea": det["cuota_aerolinea"]}
-    st.session_state["vuelo_elegido"] = body  # el "Asistente IA" puede adjuntar este vuelo
-    c1, c2 = st.columns(2)
-    if c1.button("Predecir"):
-        r = requests.post(f"{API}/predecir", json=body, timeout=20).json()
-        st.metric("P(Premium)", f"{r['prob_premium']*100:.1f}%", r["clase"])
-        st.caption(f"Umbral óptimo de decisión: {r['umbral']*100:.1f}%")
-    if c2.button("Registrar vuelo"):
-        requests.post(f"{API}/registrar", json=body, timeout=20).raise_for_status()
-        st.success("Vuelo registrado (aparece en «Vuelos registrados»)")
 
+    if modo.startswith("Predecir tipo de cabina"):
+        tarifa = st.number_input("Tarifa base (USD)", 10.0, 10000.0, float(det["tarifa_base"]))
+        body = {"destino": destino, "aerolinea": aerolinea, "escalas": det["escalas"], "mes": mes,
+                "tarifa_base": tarifa, "tasas": det["tasas"], "pasajeros": det["pasajeros"],
+                "cuota_aerolinea": det["cuota_aerolinea"]}
+        st.session_state["vuelo_elegido"] = body
+
+        c1, c2 = st.columns(2)
+        if c1.button("Predecir cabina"):
+            r = requests.post(f"{API}/predecir", json=body, timeout=20).json()
+            st.metric("P(Premium)", f"{r['prob_premium']*100:.1f}%", r["clase"])
+            st.caption(f"Umbral óptimo de decisión: {r['umbral']*100:.1f}%")
+        if c2.button("Registrar vuelo"):
+            requests.post(f"{API}/registrar", json=body, timeout=20).raise_for_status()
+            st.success("Vuelo registrado (aparece en «Vuelos registrados»)")
+    else:
+        cabina_sel = st.selectbox("Tipo de cabina", ["Discount Coach (0)", "Cabina Premium (1)"])
+        cabina_val = 1 if "1" in cabina_sel else 0
+        body_precio = {
+            "cabina": cabina_val,
+            "taxes": det["tasas"],
+            "stops": det["escalas"],
+            "passengers": det["pasajeros"],
+            "airline_share": det["cuota_aerolinea"],
+            "region": region_dest,
+            "airline": aerolinea,
+            "month": mes,
+        }
+        if st.button("Deducir precio del billete"):
+            r = requests.post(f"{API}/predecir_vuelo", json=body_precio, timeout=20).json()
+            m1, m2 = st.columns(2)
+            m1.metric("Tarifa base estimada", f"${r['precio_base_estimado']:.2f} USD")
+            m2.metric("Precio total (con tasas)", f"${r['precio_total_estimado']:.2f} USD")
+            st.info(r["explicacion"])
 # ======================================================================
 elif PAGINA == "Vuelos registrados":
     st.title("Vuelos registrados")
@@ -196,8 +223,7 @@ else:
     # Chat con Ollama: mismo patron que xat_ollama/app.py de clase (historial en session_state,
     # st.chat_message, st.chat_input, spinner, errores 400/422/502 y tiempo de respuesta).
     st.title("Asistente IA")
-    st.write("Pregunta sobre el modelo, los destinos o los vuelos. Responde un modelo local (Ollama, llama3.2) "
-             "a través de la API (`POST /xat`).")
+    st.write("Pregunta tus dudas sobre el modelo, los destinos o los vuelos.")
 
     # Inicialitzem l'historial només una vegada per sessió.
     if "historial_ia" not in st.session_state:

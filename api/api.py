@@ -25,7 +25,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from openai import OpenAI, APIError
 from starlette.concurrency import run_in_threadpool
-from sklearn.ensemble import AdaBoostClassifier, RandomForestClassifier
+from sklearn.ensemble import AdaBoostClassifier, RandomForestClassifier,RandomForestRegressor
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (accuracy_score, confusion_matrix, ConfusionMatrixDisplay, f1_score,
                              precision_score, recall_score, roc_auc_score, roc_curve)
@@ -66,7 +66,9 @@ def procesar_csv_bytes(raw: bytes) -> pd.DataFrame:
         l[1:-1].replace('""', '"') if (l.startswith('"') and l.endswith('"')) else l
         for l in lines[1:]
     ]
-    data = pd.read_csv(io.StringIO("\n".join(cleaned)), decimal=",")
+    sep = ";" if cleaned[0].count(";") > cleaned[0].count(",") else ","
+    data = pd.read_csv(io.StringIO("\n".join(cleaned)), sep=sep, decimal=",")
+    data.columns = data.columns.str.strip()
     data = data.drop(columns=["Origin Airport", "Origin City Name", "Origin Country Name",
                               "Origin Region Name", "YEAR_STR"], errors="ignore")
     data["Premium_Cabin"] = (data["Cabin Class"] != "Discount Coach").astype(int)
@@ -89,6 +91,10 @@ def procesar_csv_bytes(raw: bytes) -> pd.DataFrame:
 FEATURES = ["Avg. Base Fare(USD)", "Taxes_USD", "Num_Stops", "Passengers",
             "Airline Share", "Region_Code", "Airline_Code", "Month"]
 TARGET = "Premium_Cabin"
+
+PRICE_FEATURES = ["Premium_Cabin", "Taxes_USD", "Num_Stops", "Passengers",
+                  "Airline Share", "Region_Code", "Airline_Code", "Month"]
+PRICE_TARGET = "Avg. Base Fare(USD)"
 
 
 def construir_estado(data: pd.DataFrame, sample_size: Optional[int]) -> dict:
@@ -180,10 +186,22 @@ def construir_estado(data: pd.DataFrame, sample_size: Optional[int]) -> dict:
         "Importancia": np.round(rf.feature_importances_, 4),
     }).sort_values("Importancia", ascending=False)
 
+    # Modelo de regresion para estimar tarifa base a partir de la cabina
+    Xp_train, _, yp_train, _ = train_test_split(
+        dm[PRICE_FEATURES], dm[PRICE_TARGET], test_size=0.30, random_state=42, stratify=dm[TARGET]
+    )
+    price_scaler = StandardScaler()
+    Xp_train_s = price_scaler.fit_transform(Xp_train)
+    price_model = RandomForestRegressor(n_estimators=100, max_depth=10, random_state=1)
+    price_model.fit(Xp_train_s, yp_train)
+
     return {
         "data": data,
         "features": FEATURES,
         "target": TARGET,
+        "price_features": PRICE_FEATURES,
+        "price_scaler": price_scaler,
+        "price_model": price_model,
         "region_to_code": dict(zip(region_cat, region_cat.cat.codes)),
         "airline_to_code": dict(zip(airline_cat, airline_cat.cat.codes)),
         "scaler": scaler,
@@ -272,7 +290,8 @@ class PeticionPrediccion(BaseModel):
 
 class VueloRequest(BaseModel):
     """Cuerpo de /predecir_vuelo y /grafico (Estrategia 1, nombres en ingles)."""
-    base_fare: float = 950.0
+    base_fare: Optional[float] = None
+    cabina: Optional[int] = None
     taxes: float = 210.0
     stops: int = 1
     passengers: float = 15.0
@@ -413,33 +432,31 @@ def borrar_historial():
 @app.get("/quienes_somos")
 def quienes_somos():
     return {
-        "titulo": "AeroSegment AI — Inteligencia Predictiva Aeronáutica (MAD17)",
-        "subtitulo": "Sistema cliente-servidor (FastAPI + Streamlit) para segmentación automática de cabinas aéreas.",
+        "titulo": "MODELO PREDICTIVO DE CLASES DE CABINA",
         "que_hacemos": (
-            "Desarrollamos modelos de Machine Learning supervisado entrenados con más de 224.000 registros "
-            "de tráfico comercial con origen en Madrid-Barajas (MAD17). Nuestro motor deduce si un billete "
-            "pertenece a Cabina Premium (Business, First o Premium Coach) o a Turista Descuento observando "
-            "únicamente variables comerciales y operativas (tarifa base, tasas, escalas, volumen, cuota, aerolínea, destino y mes)."
+            "Desarrollamos modelos de Machine Learning entrenados con más de 224.000 registros "
+            "de tráfico comercial con origen en Madrid-Barajas en 2017. Nuestro modelo deduce si un billete "
+            "pertenece a Cabina Premium (Business, First o Premium Coach) o a Turista observando únicamente "
+            "variables comerciales y operativas básicas (tarifa base, tasas, escalas, volumen, cuota, aerolínea, destino y mes)."
         ),
         "casos_uso": [
             {
-                "titulo": "1. Inteligencia Competitiva sobre Datos Agregados (MIDT / OAG)",
+                "titulo": "1. Competitividad de precios",
                 "descripcion": (
-                    "En aviación comercial, las aerolíneas adquieren datos de reservas de la competencia donde la clase "
-                    "de cabina suele venir agrupada u oculta. Este software reconstruye el mix de cabina rival en cada ruta, "
-                    "estimando cuántos pasajeros Business captan las competidoras y a qué tarifa media."
+                    "En aviación comercial, las aerolíneas adquieren datos de  la competencia donde la clase "
+                    "de cabina suele venir oculta. Este software estima cuántos pasajeros Business captan "
+                    "las competidoras y a qué tarifa media."
                 )
             },
             {
-                "titulo": "2. Campañas Dinámicas de Upgrade y Revenue Management",
+                "titulo": "2. Campañas Dinámicas de Revenue Management",
                 "descripcion": (
-                    "Identifica billetes vendidos en canales indirectos cuyo perfil tarifario y operativo corresponde "
-                    "a viajeros corporativos o premium, permitiendo lanzar ofertas automatizadas de mejora de asiento "
-                    "(upselling), acceso a salas VIP o tarifas flexibles antes del vuelo."
+                    "Identifica billetes vendidos a perfiles de viajeros premium, permitiendo lanzar ofertas  "
+                    "automatizadas de mejora de asiento, acceso a salas VIP o tarifas flexibles antes del vuelo."
                 )
             }
         ],
-        "arquitectura": "Backend REST en FastAPI (entrenamiento e inferencia) + Frontend interactivo en Streamlit."
+        "arquitectura": "Backend REST en FastAPI + Frontend interactivo en Streamlit."
     }
 
 
@@ -494,36 +511,68 @@ async def cargar_y_entrenar(
 
 @app.post("/predecir_vuelo")
 def predecir_vuelo(vuelo: VueloRequest):
-    st = STATE  # una sola lectura: el estado se cambia entero en /cargar_y_entrenar
+    st = STATE
     if st["rf_model"] is None:
         raise HTTPException(status_code=400, detail="El modelo aún no ha sido entrenado.")
 
     reg_code = st["region_to_code"].get(vuelo.region.upper(), 0)
     air_code = st["airline_to_code"].get(vuelo.airline.upper(), 0)
 
-    X_new = pd.DataFrame([[
-        vuelo.base_fare, vuelo.taxes, vuelo.stops, vuelo.passengers,
-        vuelo.airline_share, reg_code, air_code, vuelo.month
-    ]], columns=st["features"])
+    # MODO 1: Se indica la cabina (0 o 1) y no el precio -> Deducir precio base
+    if vuelo.cabina is not None and vuelo.base_fare is None:
+        if vuelo.cabina not in (0, 1):
+            raise HTTPException(status_code=422, detail="'cabina' debe ser 0 (Discount Coach) o 1 (Premium).")
+        X_price = pd.DataFrame([[
+            vuelo.cabina, vuelo.taxes, vuelo.stops, vuelo.passengers,
+            vuelo.airline_share, reg_code, air_code, vuelo.month
+        ]], columns=st["price_features"])
+        X_price_s = st["price_scaler"].transform(X_price)
+        precio_base = float(st["price_model"].predict(X_price_s)[0])
+        precio_total = precio_base + vuelo.taxes
+        clase_texto = "CABINA PREMIUM (1)" if vuelo.cabina == 1 else "DISCOUNT COACH (0)"
 
-    X_new_scaled = st["scaler"].transform(X_new)
-    prob_new = float(st["rf_model"].predict_proba(X_new_scaled)[0, 1])
-    opt_th = st["optimal_threshold"]
-    pred_opt = int(prob_new >= opt_th)
-    clase_texto = "CABINA PREMIUM (1)" if pred_opt == 1 else "DISCOUNT COACH (0)"
+        return {
+            "modo": "precio",
+            "cabina": clase_texto,
+            "precio_base_estimado": round(precio_base, 2),
+            "precio_total_estimado": round(precio_total, 2),
+            "explicacion": (
+                f"Para un billete en {clase_texto} con estos parámetros, el motor Random Forest "
+                f"estima una tarifa base de {precio_base:.2f} USD (total con tasas: {precio_total:.2f} USD)."
+            )
+        }
 
-    return {
-        "clasificacion": clase_texto,
-        "prediccion_binaria": pred_opt,
-        "probabilidad": round(prob_new, 4),
-        "umbral_optimo": round(opt_th, 4),
-        "auc_rf": round(st["auc_rf"], 4),
-        "explicacion": (
-            f"El motor Random Forest estima una probabilidad del {prob_new*100:.2f}% de que este billete sea "
-            f"Cabina Premium. Al compararlo con el umbral óptimo de Youden ({opt_th*100:.2f}%), "
-            f"el vuelo queda clasificado como {clase_texto}."
-        )
-    }
+    # MODO 2: Se indica el precio (base_fare) -> Deducir tipo de cabina
+    if vuelo.base_fare is not None:
+        X_new = pd.DataFrame([[
+            vuelo.base_fare, vuelo.taxes, vuelo.stops, vuelo.passengers,
+            vuelo.airline_share, reg_code, air_code, vuelo.month
+        ]], columns=st["features"])
+
+        X_new_scaled = st["scaler"].transform(X_new)
+        prob_new = float(st["rf_model"].predict_proba(X_new_scaled)[0, 1])
+        opt_th = st["optimal_threshold"]
+        pred_opt = int(prob_new >= opt_th)
+        clase_texto = "CABINA PREMIUM (1)" if pred_opt == 1 else "DISCOUNT COACH (0)"
+
+        return {
+            "modo": "cabina",
+            "clasificacion": clase_texto,
+            "prediccion_binaria": pred_opt,
+            "probabilidad": round(prob_new, 4),
+            "umbral_optimo": round(opt_th, 4),
+            "auc_rf": round(st["auc_rf"], 4),
+            "explicacion": (
+                f"El motor Random Forest estima una probabilidad del {prob_new*100:.2f}% de que este billete sea "
+                f"Cabina Premium. Al compararlo con el umbral óptimo de Youden ({opt_th*100:.2f}%), "
+                f"el vuelo queda clasificado como {clase_texto}."
+            )
+        }
+
+    raise HTTPException(
+        status_code=422,
+        detail="Debes indicar 'base_fare' (para predecir cabina) o 'cabina' (0 o 1, para deducir precio)."
+    )
 
 
 @app.post("/grafico")
@@ -543,8 +592,9 @@ def _generar_grafico(req: GraficoRequest, st: dict):
     if tipo == "roc_sensibilidad":
         reg_code = st["region_to_code"].get(v.region.upper(), 0)
         air_code = st["airline_to_code"].get(v.airline.upper(), 0)
+        base_fare_val = v.base_fare if v.base_fare is not None else 950.0
         X_new = pd.DataFrame([[
-            v.base_fare, v.taxes, v.stops, v.passengers,
+            base_fare_val, v.taxes, v.stops, v.passengers,
             v.airline_share, reg_code, air_code, v.month
         ]], columns=st["features"])
         prob_new = float(st["rf_model"].predict_proba(st["scaler"].transform(X_new))[0, 1])
@@ -563,7 +613,7 @@ def _generar_grafico(req: GraficoRequest, st: dict):
         ax1.legend(loc="lower right")
         ax1.grid(True, alpha=0.3)
 
-        max_fare = max(2500.0, v.base_fare * 1.25)
+        max_fare = max(2500.0, base_fare_val * 1.25)
         fare_range = np.linspace(50, max_fare, 100)
         X_sweep = pd.DataFrame({
             'Avg. Base Fare(USD)': fare_range, 'Taxes_USD': v.taxes, 'Num_Stops': v.stops,
@@ -574,11 +624,11 @@ def _generar_grafico(req: GraficoRequest, st: dict):
 
         ax2.plot(fare_range, probs_sweep, color='teal', lw=2, label='Probabilidad estimada P(Premium)')
         ax2.axhline(opt_th, color='red', linestyle='--', lw=1.5, label=f'Umbral Óptimo ({opt_th:.2f})')
-        ax2.scatter([v.base_fare], [prob_new], color='crimson', s=140, zorder=6,
-                    label=f'Vuelo actual (${v.base_fare:.0f} -> P={prob_new:.2f})')
+        ax2.scatter([base_fare_val], [prob_new], color='crimson', s=140, zorder=6,
+                    label=f'Vuelo actual (${base_fare_val:.0f} -> P={prob_new:.2f})')
         ax2.annotate(
-            f"Tarifa: ${v.base_fare:.0f}\nProb: {prob_new*100:.1f}%\n-> {clase_texto}",
-            xy=(v.base_fare, prob_new), xytext=(20, -35), textcoords='offset points',
+            f"Tarifa: ${base_fare_val:.0f}\nProb: {prob_new*100:.1f}%\n-> {clase_texto}",
+            xy=(base_fare_val, prob_new), xytext=(20, -35), textcoords='offset points',
             arrowprops=dict(arrowstyle='->', color='crimson'), fontsize=9, fontweight='bold'
         )
         ax2.set_xlabel("Avg. Base Fare (USD)")

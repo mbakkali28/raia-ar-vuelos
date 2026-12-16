@@ -61,10 +61,10 @@ Misma forma de petición y respuesta que en el backend original de Xavier (borra
 
 | Método y ruta | Entrada | Salida |
 |---|---|---|
-| `GET /quienes_somos` | — | `{titulo, subtitulo, que_hacemos, casos_uso:[{titulo, descripcion}], arquitectura}` |
+| `GET /quienes_somos` | — | `{titulo, que_hacemos, casos_uso:[{titulo, descripcion}], arquitectura}` |
 | `GET /metadata` | — | `{cargado, filas_totales, sample_actual, regiones, aerolineas}` |
 | `POST /cargar_y_entrenar` | `multipart/form-data`: `sample_size` (int; `0` = completo) y `file` (CSV, opcional) | `{mensaje, filas_totales, muestra_entrenada, auc_rf, umbral_optimo, regiones, aerolineas}`. Reentrena y cambia el modelo y los códigos de región/aerolínea que usa también `/predecir` (Unity); si falla, 400 y el modelo anterior sigue activo |
-| `POST /predecir_vuelo` | JSON `{base_fare, taxes, stops, passengers, airline_share, region, airline, month}` | `{clasificacion, prediccion_binaria, probabilidad, umbral_optimo, auc_rf, explicacion}`. Es el `POST /predecir` de Xavier, renombrado porque `/predecir` es el de Unity |
+| `POST /predecir_vuelo` | JSON `{base_fare?, cabina?, taxes, stops, passengers, airline_share, region, airline, month}` | Con `base_fare`: `{modo: "cabina", clasificacion, prediccion_binaria, probabilidad, umbral_optimo, auc_rf, explicacion}`. Con `cabina` (`0` o `1`, sin `base_fare`): `{modo: "precio", cabina, precio_base_estimado, precio_total_estimado, explicacion}`. Es el `POST /predecir` de Xavier, renombrado porque `/predecir` es el de Unity |
 | `POST /grafico` | JSON `{tipo_grafico, vuelo:{...}}` | `{imagen_b64, intro, interpretacion, (tabla), (auc_mean/auc_std/f1_mean/f1_std)}` |
 
 `tipo_grafico` válidos: `roc_sensibilidad`, `comparativa_modelos`, `matriz_importancia`, `heatmap`, `cross_validation`. `clasificacion` es `"CABINA PREMIUM (1)"` o `"DISCOUNT COACH (0)"`. Detalles: se entrenan 7 modelos al arrancar (~20 s); el estado vive en memoria y es único para todos los endpoints; en `/predecir_vuelo` `region`/`airline` desconocidos se mapean a 0 sin error (en el `/predecir` de Unity, aerolínea desconocida da 400).
