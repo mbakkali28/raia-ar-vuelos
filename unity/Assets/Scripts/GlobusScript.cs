@@ -135,6 +135,12 @@ public class GlobusScript : MonoBehaviour
 
     public int NombreRutes { get { return rutes.Count; } }
 
+    public void CanviarColorRutes(Color color)
+    {
+        foreach (LineRenderer lr in rutes)
+            if (lr != null) lr.material.color = color;
+    }
+
     public void NetejarRutes()
     {
         foreach (LineRenderer lr in rutes) if (lr != null) Destroy(lr.gameObject);

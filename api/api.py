@@ -288,6 +288,18 @@ class PeticionPrediccion(BaseModel):
     cuota_aerolinea: Optional[float] = None  # si no se envia: la mediana del destino
 
 
+class PeticionPrediccionAerolineas(BaseModel):
+    """Evalua todas las aerolineas de un destino en modo cabina (tarifa_base) o precio (cabina 0/1)."""
+    destino: str
+    mes: int = 7
+    tarifa_base: Optional[float] = None
+    cabina: Optional[int] = None
+    tasas: Optional[float] = None
+    escalas: Optional[int] = None
+    pasajeros: Optional[float] = None
+    cuota_aerolinea: Optional[float] = None
+
+
 class VueloRequest(BaseModel):
     """Cuerpo de /predecir_vuelo y /grafico (Estrategia 1, nombres en ingles)."""
     base_fare: Optional[float] = None
@@ -354,10 +366,26 @@ def detalle_destino(iata: str):
         raise HTTPException(status_code=404, detail=f"Destino {iata} no existe en MAD17")
     aer = (sub.groupby("Marketing Airline")["Passengers"].sum()
               .sort_values(ascending=False).head(8).index.tolist())
+    region = str(sub["Destination Region Name"].mode().iloc[0])
+    precios_aer = []
+    for a in aer:
+        sa = sub[sub["Marketing Airline"] == a]
+        sa_t = sa[sa["Premium_Cabin"] == 0]
+        sa_p = sa[sa["Premium_Cabin"] == 1]
+        precios_aer.append({
+            "aerolinea": a,
+            "tarifa_media": round(float(sa["Avg. Base Fare(USD)"].median()), 2),
+            "tarifa_min": round(float(sa["Avg. Base Fare(USD)"].min()), 2),
+            "tarifa_max": round(float(sa["Avg. Base Fare(USD)"].max()), 2),
+            "tarifa_turista": round(float(sa_t["Avg. Base Fare(USD)"].median()), 2) if not sa_t.empty else None,
+            "tarifa_premium": round(float(sa_p["Avg. Base Fare(USD)"].median()), 2) if not sa_p.empty else None,
+        })
     return {
         "iata": iata,
         "ciudad": str(sub["Destination City Name"].iloc[0]),
+        "region": region,
         "aerolineas": aer,
+        "precios_aerolineas": precios_aer,
         "tarifa_base": round(float(sub["Avg. Base Fare(USD)"].median()), 2),
         "tasas": round(float(sub["Taxes_USD"].median()), 2),
         "pasajeros": round(float(sub["Passengers"].median()), 1),
@@ -394,6 +422,94 @@ def predecir(p: PeticionPrediccion):
     umbral = st["optimal_threshold"]
     return {"prob_premium": round(prob, 4), "umbral": round(umbral, 4),
             "clase": "PREMIUM" if prob >= umbral else "DISCOUNT_COACH"}
+
+
+@app.post("/predecir_aerolineas")
+def predecir_aerolineas(p: PeticionPrediccionAerolineas):
+    """Evalua todas las aerolineas principales de un destino en modo cabina (tarifa_base) o precio (cabina)."""
+    st = STATE
+    sub = st["data"][st["data"]["Destination City"] == p.destino]
+    if sub.empty:
+        raise HTTPException(status_code=404, detail=f"Destino {p.destino} no existe en MAD17")
+
+    aer = (sub.groupby("Marketing Airline")["Passengers"].sum()
+              .sort_values(ascending=False).head(8).index.tolist())
+    region = str(sub["Destination Region Name"].mode().iloc[0])
+    reg_code = st["region_to_code"][region]
+    tasas_def = p.tasas if p.tasas is not None else float(sub["Taxes_USD"].median())
+    escalas_def = p.escalas if p.escalas is not None else int(sub["Num_Stops"].mode().iloc[0])
+    pasajeros_def = p.pasajeros if p.pasajeros is not None else float(sub["Passengers"].median())
+    cuota_def = p.cuota_aerolinea if p.cuota_aerolinea is not None else float(sub["Airline Share"].median())
+
+    if p.cabina is not None and p.tarifa_base is None:
+        if p.cabina not in (0, 1):
+            raise HTTPException(status_code=422, detail="'cabina' debe ser 0 (Discount Coach) o 1 (Premium).")
+        resultados = []
+        for a in aer:
+            if a not in st["airline_to_code"]:
+                continue
+            sa = sub[sub["Marketing Airline"] == a]
+            tasas_a = p.tasas if p.tasas is not None else float(sa["Taxes_USD"].median())
+            escalas_a = p.escalas if p.escalas is not None else int(sa["Num_Stops"].mode().iloc[0])
+            pas_a = p.pasajeros if p.pasajeros is not None else float(sa["Passengers"].median())
+            cuota_a = p.cuota_aerolinea if p.cuota_aerolinea is not None else float(sa["Airline Share"].median())
+            xp = pd.DataFrame([[
+                p.cabina, tasas_a, escalas_a, pas_a, cuota_a,
+                reg_code, st["airline_to_code"][a], p.mes
+            ]], columns=st["price_features"])
+            precio_base = float(st["price_model"].predict(st["price_scaler"].transform(xp))[0])
+            resultados.append({
+                "aerolinea": a,
+                "precio_base_estimado": round(precio_base, 2),
+                "precio_total_estimado": round(precio_base + tasas_a, 2),
+            })
+        precios = [r["precio_base_estimado"] for r in resultados]
+        est = round(float(np.median(precios)), 2) if precios else 0.0
+        return {
+            "modo": "precio",
+            "cabina": "CABINA PREMIUM (1)" if p.cabina == 1 else "DISCOUNT COACH (0)",
+            "clase_global": "PREMIUM" if p.cabina == 1 else "DISCOUNT_COACH",
+            "precio_base_estimado": est,
+            "precio_total_estimado": round(est + tasas_def, 2),
+            "precio_base_min": round(min(precios), 2) if precios else 0.0,
+            "precio_base_max": round(max(precios), 2) if precios else 0.0,
+            "aerolineas": resultados,
+        }
+
+    if p.tarifa_base is not None:
+        umbral = st["optimal_threshold"]
+        resultados = []
+        for a in aer:
+            if a not in st["airline_to_code"]:
+                continue
+            sa = sub[sub["Marketing Airline"] == a]
+            tasas_a = p.tasas if p.tasas is not None else float(sa["Taxes_USD"].median())
+            escalas_a = p.escalas if p.escalas is not None else int(sa["Num_Stops"].mode().iloc[0])
+            pas_a = p.pasajeros if p.pasajeros is not None else float(sa["Passengers"].median())
+            cuota_a = p.cuota_aerolinea if p.cuota_aerolinea is not None else float(sa["Airline Share"].median())
+            x = pd.DataFrame([[
+                p.tarifa_base, tasas_a, escalas_a, pas_a, cuota_a,
+                reg_code, st["airline_to_code"][a], p.mes
+            ]], columns=FEATURES)
+            prob = float(st["rf_model"].predict_proba(st["scaler"].transform(x))[0, 1])
+            resultados.append({
+                "aerolinea": a,
+                "prob_premium": round(prob, 4),
+                "clase": "PREMIUM" if prob >= umbral else "DISCOUNT_COACH",
+                "tarifa_media": round(float(sa["Avg. Base Fare(USD)"].median()), 2),
+            })
+        hay_premium = any(r["clase"] == "PREMIUM" for r in resultados)
+        return {
+            "modo": "cabina",
+            "umbral": round(umbral, 4),
+            "clase_global": "PREMIUM" if hay_premium else "DISCOUNT_COACH",
+            "aerolineas": resultados,
+        }
+
+    raise HTTPException(
+        status_code=422,
+        detail="Debes indicar 'tarifa_base' (modo cabina) o 'cabina' (0 o 1, modo precio)."
+    )
 
 
 def leer_registro() -> list:

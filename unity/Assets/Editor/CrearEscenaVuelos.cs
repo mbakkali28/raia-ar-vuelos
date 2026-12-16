@@ -195,15 +195,38 @@ public static class CrearEscenaVuelos
         contingut.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
         Titol(contingut, "TitolParametres", "Paràmetres del vol");
+        TMP_Dropdown dropdownModo = TMP_DefaultControls.CreateDropdown(tr).GetComponent<TMP_Dropdown>();
+        Configurar(dropdownModo.gameObject, contingut, "DropdownModo");
+        Alcada(dropdownModo.gameObject, ALCADA_CONTROL);
+        EstilDropdown(dropdownModo);
+        dropdownModo.ClearOptions();
+        dropdownModo.AddOptions(new System.Collections.Generic.List<string> {
+            "Predir cabina (per preu)",
+            "Deduir preu (per cabina)"
+        });
+
         TMP_Dropdown dropdown = TMP_DefaultControls.CreateDropdown(tr).GetComponent<TMP_Dropdown>();
         Configurar(dropdown.gameObject, contingut, "DropdownAerolinea");
         Alcada(dropdown.gameObject, ALCADA_CONTROL);
         EstilDropdown(dropdown);
+
         TMP_InputField inputTarifa = TMP_DefaultControls.CreateInputField(tr).GetComponent<TMP_InputField>();
         Configurar(inputTarifa.gameObject, contingut, "InputTarifa");
         Alcada(inputTarifa.gameObject, ALCADA_CONTROL);
         EstilInput(inputTarifa, "Tarifa base (USD)");
         inputTarifa.contentType = TMP_InputField.ContentType.DecimalNumber;
+
+        TMP_Dropdown dropdownCabina = TMP_DefaultControls.CreateDropdown(tr).GetComponent<TMP_Dropdown>();
+        Configurar(dropdownCabina.gameObject, contingut, "DropdownCabina");
+        Alcada(dropdownCabina.gameObject, ALCADA_CONTROL);
+        EstilDropdown(dropdownCabina);
+        dropdownCabina.ClearOptions();
+        dropdownCabina.AddOptions(new System.Collections.Generic.List<string> {
+            "Turista (0)",
+            "Cabina Premium (1)"
+        });
+        dropdownCabina.gameObject.SetActive(false);
+
         TMP_Text etiquetaMes = Text(contingut, "EtiquetaMes", "Mes: 7", FONT, TextAlignmentOptions.MidlineLeft);
         Alcada(etiquetaMes.gameObject, 60);
         Slider slider = DefaultControls.CreateSlider(ur).GetComponent<Slider>();
@@ -212,6 +235,10 @@ public static class CrearEscenaVuelos
         slider.minValue = 1; slider.maxValue = 12; slider.wholeNumbers = true; slider.value = 7;
         RectTransform maneta = slider.handleRect;
         if (maneta != null) maneta.sizeDelta = new Vector2(60, 0);
+
+        TMP_Text textoAerolineas = Text(contingut, "TextoAerolineas", "", 30, TextAlignmentOptions.TopLeft);
+        textoAerolineas.textWrappingMode = TextWrappingModes.Normal;
+        textoAerolineas.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
         Titol(contingut, "TitolDestins", "Destinacions (toca per veure la ruta)");
         RectTransform llista = Rect("LlistaDestins", contingut);
@@ -234,6 +261,9 @@ public static class CrearEscenaVuelos
         soApi.FindProperty("textoInfo").objectReferenceValue = textoInfo;
         soApi.FindProperty("textoResultado").objectReferenceValue = textoResultado;
         soApi.FindProperty("textoEstat").objectReferenceValue = textoEstat;
+        soApi.FindProperty("textoAerolineas").objectReferenceValue = textoAerolineas;
+        soApi.FindProperty("dropdownModo").objectReferenceValue = dropdownModo;
+        soApi.FindProperty("dropdownCabina").objectReferenceValue = dropdownCabina;
         soApi.FindProperty("dropdownAerolinea").objectReferenceValue = dropdown;
         soApi.FindProperty("inputTarifa").objectReferenceValue = inputTarifa;
         soApi.FindProperty("sliderMes").objectReferenceValue = slider;
@@ -251,6 +281,7 @@ public static class CrearEscenaVuelos
         UnityEventTools.AddPersistentListener(bConfig.onClick, api.AlternarConnexio);
         UnityEventTools.AddPersistentListener(inputUrl.onSubmit, api.CanviarUrl);
         UnityEventTools.AddPersistentListener(slider.onValueChanged, api.CanviarMes);
+        UnityEventTools.AddPersistentListener(dropdownModo.onValueChanged, api.CanviarModo);
 
         // 5. Android: l'API local es http (sense HTTPS)
         PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;

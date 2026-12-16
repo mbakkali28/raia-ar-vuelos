@@ -25,6 +25,9 @@ public class VuelosApi : MonoBehaviour
     [SerializeField] TMP_Text textoInfo;
     [SerializeField] TMP_Text textoResultado;
     [SerializeField] TMP_Text textoEstat;
+    [SerializeField] TMP_Text textoAerolineas;
+    [SerializeField] TMP_Dropdown dropdownModo;
+    [SerializeField] TMP_Dropdown dropdownCabina;
     [SerializeField] TMP_Dropdown dropdownAerolinea;
     [SerializeField] TMP_InputField inputTarifa;
     [SerializeField] Slider sliderMes;
@@ -38,6 +41,7 @@ public class VuelosApi : MonoBehaviour
     string iataSel = "";
     string nomSel = "";    // nom de la ciutat seleccionada (ve de /destinos/{iata})
     int kmSel = 0;         // distancia (ve de /trayectoria/{iata})
+    int modoPrediccio = 0; // 0 = predir cabina per preu, 1 = deduir preu per cabina
     JObject detalle;
     int connexio = 0;      // per descartar respostes d'una connexio anterior
     readonly List<GameObject> botonsDestins = new List<GameObject>();
@@ -49,6 +53,7 @@ public class VuelosApi : MonoBehaviour
         if (baseUrl == "") baseUrl = URL_PER_DEFECTE;
         if (inputUrl != null) inputUrl.text = baseUrl;
         if (sliderMes != null) CanviarMes(sliderMes.value);
+        CanviarModo(dropdownModo != null ? dropdownModo.value : 0);
         StartCoroutine(Connectar(baseUrl));
     }
 
@@ -208,7 +213,12 @@ public class VuelosApi : MonoBehaviour
     public int NombreDestinsLlista { get { return botonsDestins.Count; } }
 
     // ---------- seleccio d'una destinacio (toc al globus o a la llista) ----------
-    public void SeleccionarDestino(string iata)
+    public void SeleccionarDestino(string iata) { SeleccionarDestinoIntern(iata, true); }
+
+    // Toc directe sobre un punt del globus: no gira el globus per mantenir-lo estatic.
+    public void SeleccionarDestinoDesdeGlobus(string iata) { SeleccionarDestinoIntern(iata, false); }
+
+    void SeleccionarDestinoIntern(string iata, bool girarGlobus)
     {
         DestinoScript d = globus.Destino(iata);
         iataSel = iata;
@@ -217,9 +227,10 @@ public class VuelosApi : MonoBehaviour
         detalle = null;
         ActualitzarInfo();
         textoResultado.text = "";
+        if (textoAerolineas != null) textoAerolineas.text = "Carregant preus per aerolínia...";
         PlayerPrefs.SetString("ultimo_destino", iata);
         globus.MarcarSeleccionat(iata);
-        if (d != null && control != null)
+        if (girarGlobus && d != null && control != null)
         {
             // girem el globus perque es vegi tota la ruta: mirem el punt mig entre Madrid i la destinacio
             Vector3 mig = GeoUtil.LatLonToEsfera(GeoUtil.MadridLat, GeoUtil.MadridLon) + GeoUtil.LatLonToEsfera(d.latObject, d.lonObject);
@@ -247,7 +258,36 @@ public class VuelosApi : MonoBehaviour
             List<string> aer = new List<string>();
             foreach (JToken a in (JArray)detalle["aerolineas"]) aer.Add((string)a);
             dropdownAerolinea.AddOptions(aer);
+            MostrarPreusAerolinies(detalle["precios_aerolineas"] as JArray);
         }
+    }
+
+    void MostrarPreusAerolinies(JArray preus)
+    {
+        if (textoAerolineas == null) return;
+        if (preus == null || preus.Count == 0)
+        {
+            textoAerolineas.text = "";
+            return;
+        }
+        var sb = new StringBuilder();
+        sb.AppendLine("<b>Preus mitjans per aerolínia (USD):</b>");
+        foreach (JObject a in preus)
+        {
+            string codi = (string)a["aerolinea"];
+            float mitja = a["tarifa_media"] != null ? (float)a["tarifa_media"] : 0f;
+            sb.Append("• ").Append(codi).Append(": ").Append(mitja.ToString("F0", CultureInfo.InvariantCulture)).Append("$");
+            if (a["tarifa_turista"] != null && a["tarifa_turista"].Type != JTokenType.Null)
+                sb.Append("  (Tur: ").Append(((float)a["tarifa_turista"]).ToString("F0", CultureInfo.InvariantCulture)).Append("$");
+            else
+                sb.Append("  (Tur: -");
+            if (a["tarifa_premium"] != null && a["tarifa_premium"].Type != JTokenType.Null)
+                sb.Append(" | Prem: ").Append(((float)a["tarifa_premium"]).ToString("F0", CultureInfo.InvariantCulture)).Append("$)");
+            else
+                sb.Append(" | Prem: -)");
+            sb.AppendLine();
+        }
+        textoAerolineas.text = sb.ToString().TrimEnd();
     }
 
     // ---------- GET /trayectoria: arc MAD -> destinacio sobre el globus ----------
@@ -286,8 +326,20 @@ public class VuelosApi : MonoBehaviour
         if (etiquetaMes != null) etiquetaMes.text = "Mes: " + (int)mes;
     }
 
-    // ---------- POST /predecir i /registrar (JSON amb Newtonsoft + UploadHandlerRaw) ----------
-    public void Predir()   { StartCoroutine(EnviarVol("/predecir")); }
+    public void CanviarModo(int modo)
+    {
+        modoPrediccio = modo == 1 ? 1 : 0;
+        if (inputTarifa != null) inputTarifa.gameObject.SetActive(modoPrediccio == 0);
+        if (dropdownCabina != null) dropdownCabina.gameObject.SetActive(modoPrediccio == 1);
+    }
+
+    // ---------- POST /predecir, /predecir_aerolineas i /registrar ----------
+    public void Predir()
+    {
+        if (modoPrediccio == 1) StartCoroutine(DeduirPreu());
+        else StartCoroutine(EnviarVol("/predecir"));
+    }
+
     public void Registrar() { StartCoroutine(EnviarVol("/registrar")); }
 
     IEnumerator EnviarVol(string ruta)
@@ -331,10 +383,119 @@ public class VuelosApi : MonoBehaviour
             JObject r = LlegirJson<JObject>(req);
             if (r == null) { textoResultado.text = "Error: resposta buida o no valida"; yield break; }
             float prob = (float)r["prob_premium"];
-            string clase = (string)r["clase"] == "PREMIUM" ? "PREMIUM" : "TURISTA";
+            bool esPremium = (string)r["clase"] == "PREMIUM";
+            string clase = esPremium ? "PREMIUM" : "TURISTA";
             textoResultado.text = clase + "  P(premium) = " + (prob * 100f).ToString("F1") + " %"
                 + (ruta == "/registrar" ? "  (registrat)" : "");
+            if (globus != null) globus.CanviarColorRutes(esPremium ? Color.yellow : Color.cyan);
         }
+
+        // En mode prediccio, avaluem totes les aerolinies del desti per mostrar detall i decidir el color global:
+        // si alguna aerolinia dona PREMIUM -> groc; si totes donen TURISTA -> blau.
+        if (ruta == "/predecir")
+        {
+            JObject jsonAer = new JObject();
+            jsonAer["destino"] = iataSel;
+            jsonAer["mes"] = (int)sliderMes.value;
+            jsonAer["tarifa_base"] = tarifa;
+            byte[] rawAer = Encoding.UTF8.GetBytes(jsonAer.ToString());
+            using (UnityWebRequest reqAer = new UnityWebRequest(baseUrl + "/predecir_aerolineas", "POST"))
+            {
+                reqAer.uploadHandler = new UploadHandlerRaw(rawAer);
+                reqAer.downloadHandler = new DownloadHandlerBuffer();
+                reqAer.SetRequestHeader("Content-Type", "application/json");
+                reqAer.timeout = 20;
+                yield return reqAer.SendWebRequest();
+                JObject ra = LlegirJson<JObject>(reqAer);
+                if (ra != null)
+                {
+                    bool globalPremium = (string)ra["clase_global"] == "PREMIUM";
+                    if (globus != null) globus.CanviarColorRutes(globalPremium ? Color.yellow : Color.cyan);
+                    MostrarPrediccioAerolinies(ra["aerolineas"] as JArray, tarifa);
+                }
+            }
+        }
+    }
+
+    IEnumerator DeduirPreu()
+    {
+        if (iataSel == "" || detalle == null) { textoResultado.text = "Tria primer una ciutat"; yield break; }
+
+        int cabina = dropdownCabina != null ? dropdownCabina.value : 0;
+        JObject json = new JObject();
+        json["destino"] = iataSel;
+        json["mes"] = (int)sliderMes.value;
+        json["cabina"] = cabina;
+
+        textoResultado.text = "Calculant preu...";
+        byte[] bodyRaw = Encoding.UTF8.GetBytes(json.ToString());
+        using (UnityWebRequest req = new UnityWebRequest(baseUrl + "/predecir_aerolineas", "POST"))
+        {
+            req.uploadHandler = new UploadHandlerRaw(bodyRaw);
+            req.downloadHandler = new DownloadHandlerBuffer();
+            req.SetRequestHeader("Content-Type", "application/json");
+            req.timeout = 20;
+            yield return req.SendWebRequest();
+            if (req.result != UnityWebRequest.Result.Success)
+            {
+                textoResultado.text = "Error: " + req.error + "\n" + req.downloadHandler.text;
+                yield break;
+            }
+            JObject r = LlegirJson<JObject>(req);
+            if (r == null) { textoResultado.text = "Error: resposta buida o no valida"; yield break; }
+
+            float pBase = (float)r["precio_base_estimado"];
+            float pTotal = (float)r["precio_total_estimado"];
+            float pMin = (float)r["precio_base_min"];
+            float pMax = (float)r["precio_base_max"];
+            string eti = cabina == 1 ? "PREMIUM" : "TURISTA";
+            textoResultado.text = eti + ": ~" + pBase.ToString("F0", CultureInfo.InvariantCulture)
+                + "$ base (total ~" + pTotal.ToString("F0", CultureInfo.InvariantCulture)
+                + "$)  |  rang " + pMin.ToString("F0", CultureInfo.InvariantCulture)
+                + "-" + pMax.ToString("F0", CultureInfo.InvariantCulture) + "$";
+            if (inputTarifa != null)
+                inputTarifa.text = pBase.ToString("F0", CultureInfo.InvariantCulture);
+            if (globus != null)
+                globus.CanviarColorRutes(cabina == 1 ? Color.yellow : Color.cyan);
+            MostrarPreusEstimatsAerolinies(r["aerolineas"] as JArray, eti);
+        }
+    }
+
+    void MostrarPrediccioAerolinies(JArray llista, float tarifa)
+    {
+        if (textoAerolineas == null || llista == null || llista.Count == 0) return;
+        var sb = new StringBuilder();
+        sb.Append("<b>Per aerolínia a ").Append(tarifa.ToString("F0", CultureInfo.InvariantCulture)).AppendLine("$:</b>");
+        foreach (JObject a in llista)
+        {
+            string codi = (string)a["aerolinea"];
+            bool prem = (string)a["clase"] == "PREMIUM";
+            float prob = (float)a["prob_premium"] * 100f;
+            float mitja = a["tarifa_media"] != null ? (float)a["tarifa_media"] : 0f;
+            string col = prem ? "#FFE066" : "#66E0FF";
+            sb.Append("• ").Append(codi).Append(": <color=").Append(col).Append(">")
+              .Append(prem ? "PREMIUM" : "TURISTA").Append("</color> (")
+              .Append(prob.ToString("F0", CultureInfo.InvariantCulture)).Append("%) | mitjana ")
+              .Append(mitja.ToString("F0", CultureInfo.InvariantCulture)).AppendLine("$");
+        }
+        textoAerolineas.text = sb.ToString().TrimEnd();
+    }
+
+    void MostrarPreusEstimatsAerolinies(JArray llista, string etiquetaCabina)
+    {
+        if (textoAerolineas == null || llista == null || llista.Count == 0) return;
+        var sb = new StringBuilder();
+        sb.Append("<b>Tarifa estimada per aerolínia (").Append(etiquetaCabina).AppendLine("):</b>");
+        foreach (JObject a in llista)
+        {
+            string codi = (string)a["aerolinea"];
+            float pBase = (float)a["precio_base_estimado"];
+            float pTot = (float)a["precio_total_estimado"];
+            sb.Append("• ").Append(codi).Append(": ")
+              .Append(pBase.ToString("F0", CultureInfo.InvariantCulture)).Append("$ base (")
+              .Append(pTot.ToString("F0", CultureInfo.InvariantCulture)).AppendLine("$ total)");
+        }
+        textoAerolineas.text = sb.ToString().TrimEnd();
     }
 
     // ---------- GET /historial: dibuixa les rutes dels vols registrats ----------

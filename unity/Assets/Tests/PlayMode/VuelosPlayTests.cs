@@ -111,7 +111,7 @@ public class VuelosPlayTests
     public IEnumerator AmbApi_SeleccionarDestino_DibuixaArcIPrediu()
     {
         yield return CarregarEscena("Vuelos", "http://127.0.0.1:8001");
-        yield return Esperar(() => Text("TextoInfo").text.Contains("destinacions"));
+        yield return Esperar(() => Text("TextoInfo").text.Contains("des de MAD"));
         Debug.Log("INFO: " + Text("TextoInfo").text);
 
         GameObject gestor = GameObject.Find("Gestor");
@@ -148,7 +148,7 @@ public class VuelosPlayTests
         Assert.Less(Vector3.Dot(nyc.transform.position - GameObject.Find("Terra").transform.position, Vector3.forward), 0f,
             "NYC ha de quedar a la cara visible");
         Vector3 s = Camera.main.WorldToScreenPoint(nyc.transform.position);
-        Component triat = (Component)Cridar(control, "DestinoMesProper", new Vector2(s.x + 5, s.y - 5));
+        Component triat = (Component)Cridar(control, "DestinoMesProper", new Vector2(s.x + 1, s.y - 1));
         Assert.IsNotNull(triat);
         Assert.AreEqual(iata, Camp(triat, "iata"));
 
@@ -167,6 +167,43 @@ public class VuelosPlayTests
         yield return Esperar(() => Text("TextoResultado").text.Contains("P(premium)"));
         Debug.Log("tarifa 250 -> " + Text("TextoResultado").text);
         StringAssert.StartsWith("TURISTA", Text("TextoResultado").text);
+
+        // Mode 2: deduir preu a partir de la cabina + color de ruta i detall per aerolinia
+        TMP_Dropdown modo = GameObject.Find("DropdownModo").GetComponent<TMP_Dropdown>();
+        modo.value = 1;
+        yield return null;
+        Assert.IsFalse(input.gameObject.activeSelf, "en mode preu s'amaga InputTarifa");
+        TMP_Dropdown cabina = GameObject.Find("DropdownCabina").GetComponent<TMP_Dropdown>();
+        Assert.IsTrue(cabina.gameObject.activeSelf, "en mode preu es mostra DropdownCabina");
+
+        cabina.value = 1; // Premium
+        Text("TextoResultado").text = "";
+        gestor.SendMessage("Predir");
+        yield return Esperar(() => Text("TextoResultado").text.Contains("rang"));
+        StringAssert.StartsWith("PREMIUM:", Text("TextoResultado").text);
+        Assert.AreEqual(Color.yellow, GameObject.Find("Ruta").GetComponent<LineRenderer>().material.color);
+        StringAssert.Contains("Tarifa estimada per aerolínia", Text("TextoAerolineas").text);
+
+        cabina.value = 0; // Turista
+        Text("TextoResultado").text = "";
+        gestor.SendMessage("Predir");
+        yield return Esperar(() => Text("TextoResultado").text.Contains("rang"));
+        StringAssert.StartsWith("TURISTA:", Text("TextoResultado").text);
+        Assert.AreEqual(Color.cyan, GameObject.Find("Ruta").GetComponent<LineRenderer>().material.color);
+    }
+
+    [UnityTest]
+    public IEnumerator Globus_SenseMirarCamera_ITocNoGira()
+    {
+        yield return CarregarEscena("Vuelos", "http://127.0.0.1:8001");
+        yield return Esperar(() => Text("TextoInfo").text.Contains("des de MAD"));
+        Component control = GameObject.Find("Globus").GetComponent("GlobusControl");
+        Assert.IsFalse((bool)control.GetType().GetProperty("MirarCamera").GetValue(control));
+        Quaternion abans = (Quaternion)control.GetType().GetProperty("RotacioUsuari").GetValue(control);
+        GameObject.Find("Gestor").SendMessage("SeleccionarDestinoDesdeGlobus", "NYC");
+        yield return new WaitForSeconds(0.5f);
+        Quaternion despres = (Quaternion)control.GetType().GetProperty("RotacioUsuari").GetValue(control);
+        Assert.Less(Quaternion.Angle(abans, despres), 0.01f, "tocar un punt del globus no ha de girar-lo");
     }
 
     [UnityTest]

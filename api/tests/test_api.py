@@ -138,6 +138,51 @@ def test_procesar_csv_bytes_semicolon():
     assert df["Taxes_USD"].iloc[0] == pytest.approx(120.0)
 
 
+def test_detalle_destino_precios_aerolineas(client):
+    j = client.get("/destinos/NYC").json()
+    assert j["region"] == "NORTH AMERICA"
+    assert isinstance(j["precios_aerolineas"], list) and len(j["precios_aerolineas"]) == len(j["aerolineas"])
+    primera = j["precios_aerolineas"][0]
+    assert {"aerolinea", "tarifa_media", "tarifa_min", "tarifa_max", "tarifa_turista", "tarifa_premium"} <= set(primera)
+    assert primera["tarifa_min"] <= primera["tarifa_media"] <= primera["tarifa_max"]
+
+
+def test_predecir_aerolineas_cabina(client):
+    r_hi = client.post("/predecir_aerolineas", json={"destino": "NYC", "tarifa_base": 1800, "mes": 7})
+    assert r_hi.status_code == 200
+    jh = r_hi.json()
+    assert jh["modo"] == "cabina"
+    assert jh["clase_global"] == "PREMIUM"
+    assert len(jh["aerolineas"]) > 0
+    assert any(a["clase"] == "PREMIUM" for a in jh["aerolineas"])
+
+    r_lo = client.post("/predecir_aerolineas", json={"destino": "BCN", "tarifa_base": 50, "mes": 7})
+    assert r_lo.status_code == 200
+    jl = r_lo.json()
+    assert jl["modo"] == "cabina"
+    assert any(a["clase"] == "DISCOUNT_COACH" for a in jl["aerolineas"])
+    assert jl["clase_global"] == ("PREMIUM" if any(a["clase"] == "PREMIUM" for a in jl["aerolineas"]) else "DISCOUNT_COACH")
+
+
+def test_predecir_aerolineas_precio(client):
+    r = client.post("/predecir_aerolineas", json={"destino": "NYC", "cabina": 1, "mes": 7})
+    assert r.status_code == 200
+    j = r.json()
+    assert j["modo"] == "precio"
+    assert j["clase_global"] == "PREMIUM"
+    assert j["precio_base_min"] <= j["precio_base_estimado"] <= j["precio_base_max"]
+    assert j["precio_total_estimado"] >= j["precio_base_estimado"]
+    assert len(j["aerolineas"]) > 0
+    assert {"aerolinea", "precio_base_estimado", "precio_total_estimado"} <= set(j["aerolineas"][0])
+
+    r0 = client.post("/predecir_aerolineas", json={"destino": "NYC", "cabina": 0, "mes": 7})
+    assert r0.status_code == 200 and r0.json()["clase_global"] == "DISCOUNT_COACH"
+
+    assert client.post("/predecir_aerolineas", json={"destino": "NYC", "cabina": 2, "mes": 7}).status_code == 422
+    assert client.post("/predecir_aerolineas", json={"destino": "NYC", "mes": 7}).status_code == 422
+    assert client.post("/predecir_aerolineas", json={"destino": "ZZZ", "cabina": 1, "mes": 7}).status_code == 404
+
+
 @pytest.mark.parametrize("tipo", ["roc_sensibilidad", "comparativa_modelos", "matriz_importancia",
                                   "heatmap", "cross_validation"])
 def test_grafico(client, tipo):

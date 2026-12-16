@@ -2,10 +2,9 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 
 // Control tactil del globus (tambe amb ratoli a l'editor):
-//  - arrossegar amb un dit: girar el globus
+//  - tocar amb un dit: seleccionar la ciutat mes propera (el globus queda estatic)
+//  - arrossegar amb dos dits (o boto dret del ratoli): girar el globus
 //  - pessigar amb dos dits (o roda del ratoli): zoom
-//  - tocar una ciutat: seleccionar-la (es tria el marcador visible mes proper al dit)
-// A l'AR el globus sempre mira cap a la camera (nomes gira sobre l'eix vertical del target).
 public class GlobusControl : MonoBehaviour
 {
     [SerializeField] GlobusScript globus;
@@ -14,7 +13,7 @@ public class GlobusControl : MonoBehaviour
     [SerializeField] float zoomMax = 3f;
     [SerializeField] float radiTocPx = 60f;        // distancia maxima (pixels a 160 dpi) per triar una ciutat
     [SerializeField] float pixelsMovimentToc = 18f;
-    [SerializeField] bool mirarCamera = true;
+    [SerializeField] bool mirarCamera = false;     // desactivat per defecte: evita vibracions amb el tracking AR
 
     Quaternion rotacioUsuari = Quaternion.identity;
     Quaternion? rotacioObjectiu;
@@ -22,14 +21,19 @@ public class GlobusControl : MonoBehaviour
     float zoom = 1f;
 
     // estat del gest
-    bool arrossegant;
+    bool arrossegantRatoli;
     bool potSerToc;
+    bool enDosDits;
+    bool dosDitsSobreUI;
+    bool bloquejarTocFinsAlliberar;
     Vector2 iniciGest;
     Vector2 ultimaPos;
+    Vector2 ultimPuntMig;
     float distanciaPessic;
 
     public float Zoom { get { return zoom; } }
     public Quaternion RotacioUsuari { get { return rotacioUsuari; } }
+    public bool MirarCamera { get { return mirarCamera; } }
 
     void Start()
     {
@@ -42,9 +46,20 @@ public class GlobusControl : MonoBehaviour
 
     void Update()
     {
-        if (Input.touchCount >= 2) GestPessic();
-        else if (Input.touchCount == 1) GestDit(Input.GetTouch(0));
-        else GestRatoli();
+        if (Input.touchCount >= 2) GestDosDits();
+        else if (Input.touchCount == 1)
+        {
+            enDosDits = false;
+            distanciaPessic = 0f;
+            GestDit(Input.GetTouch(0));
+        }
+        else
+        {
+            enDosDits = false;
+            bloquejarTocFinsAlliberar = false;
+            distanciaPessic = 0f;
+            GestRatoli();
+        }
 
         if (rotacioObjectiu.HasValue)
         {
@@ -61,11 +76,14 @@ public class GlobusControl : MonoBehaviour
     void LateUpdate()
     {
         if (!mirarCamera || Camera.main == null || transform.parent == null) return;
-        // Gir nomes sobre la normal del target: el globus no s'inclina quan es mou el mobil
+        // Si s'activa manualment, suavitzem i apliquem zona morta per evitar vibracions prop de la vertical
         Vector3 amunt = transform.parent.up;
         Vector3 capCamera = Vector3.ProjectOnPlane(Camera.main.transform.position - transform.position, amunt);
-        if (capCamera.sqrMagnitude > 1e-6f)
-            transform.rotation = Quaternion.LookRotation(-capCamera.normalized, amunt);
+        if (capCamera.sqrMagnitude > 0.04f)
+        {
+            Quaternion objectiu = Quaternion.LookRotation(-capCamera.normalized, amunt);
+            transform.rotation = Quaternion.Slerp(transform.rotation, objectiu, 1f - Mathf.Exp(-8f * Time.deltaTime));
+        }
     }
 
     // ---------- API publica ----------
@@ -109,65 +127,90 @@ public class GlobusControl : MonoBehaviour
     }
 
     // ---------- gestos ----------
+    // Un dit: el globus es queda estatic; nomes detecta un toc net sobre una ciutat.
     void GestDit(Touch t)
     {
-        if (t.phase == TouchPhase.Began)
+        if (bloquejarTocFinsAlliberar)
         {
-            arrossegant = !SobreUI(t.fingerId);
-            potSerToc = arrossegant;
-            iniciGest = ultimaPos = t.position;
+            if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled)
+                bloquejarTocFinsAlliberar = false;
             return;
         }
-        if (!arrossegant) return;
+        if (t.phase == TouchPhase.Began)
+        {
+            potSerToc = !SobreUI(t.fingerId);
+            iniciGest = t.position;
+            return;
+        }
+        if (!potSerToc) return;
         if (t.phase == TouchPhase.Moved)
         {
-            if (Vector2.Distance(t.position, iniciGest) > pixelsMovimentToc * EscalaDpi()) potSerToc = false;
-            if (!potSerToc) Girar(t.position - ultimaPos);
-            ultimaPos = t.position;
+            if (Vector2.Distance(t.position, iniciGest) > pixelsMovimentToc * EscalaDpi())
+                potSerToc = false;
         }
         else if (t.phase == TouchPhase.Ended)
         {
             if (potSerToc) Tocar(t.position);
-            arrossegant = false;
+            potSerToc = false;
         }
-        else if (t.phase == TouchPhase.Canceled) arrossegant = false;
+        else if (t.phase == TouchPhase.Canceled) potSerToc = false;
     }
 
-    void GestPessic()
+    // Dos dits: moure el punt mig gira el globus; separar/juntar els dits fa zoom.
+    void GestDosDits()
     {
-        arrossegant = false;   // en acabar el pessic no es confon amb un toc
+        potSerToc = false;
+        bloquejarTocFinsAlliberar = true;
         Touch a = Input.GetTouch(0), b = Input.GetTouch(1);
+        Vector2 mig = (a.position + b.position) * 0.5f;
         float d = Vector2.Distance(a.position, b.position);
-        if (a.phase == TouchPhase.Began || b.phase == TouchPhase.Began || distanciaPessic <= 0f)
+        if (!enDosDits || a.phase == TouchPhase.Began || b.phase == TouchPhase.Began)
         {
+            dosDitsSobreUI = SobreUI(a.fingerId) || SobreUI(b.fingerId);
+            ultimPuntMig = mig;
             distanciaPessic = d;
+            enDosDits = true;
             return;
         }
-        if (d > 1f) CanviarZoom(d / distanciaPessic);
+        if (dosDitsSobreUI) return;
+        Vector2 delta = mig - ultimPuntMig;
+        if (delta.sqrMagnitude > 0.01f) Girar(delta);
+        if (d > 1f && distanciaPessic > 1f) CanviarZoom(d / distanciaPessic);
+        ultimPuntMig = mig;
         distanciaPessic = d;
     }
 
+    // Ratoli a l'editor: clic esquerre selecciona punt sense girar; clic dret arrossega per girar; roda zoom.
     void GestRatoli()
     {
-        distanciaPessic = 0f;
         Vector2 pos = Input.mousePosition;
         if (Input.GetMouseButtonDown(0))
         {
-            arrossegant = !SobreUI(-1);
-            potSerToc = arrossegant;
-            iniciGest = ultimaPos = pos;
+            potSerToc = !SobreUI(-1);
+            iniciGest = pos;
         }
-        else if (Input.GetMouseButton(0) && arrossegant)
+        else if (Input.GetMouseButton(0) && potSerToc)
         {
             if (Vector2.Distance(pos, iniciGest) > pixelsMovimentToc) potSerToc = false;
-            if (!potSerToc) Girar(pos - ultimaPos);
-            ultimaPos = pos;
         }
-        else if (Input.GetMouseButtonUp(0) && arrossegant)
+        else if (Input.GetMouseButtonUp(0))
         {
             if (potSerToc) Tocar(pos);
-            arrossegant = false;
+            potSerToc = false;
         }
+
+        if (Input.GetMouseButtonDown(1))
+        {
+            arrossegantRatoli = !SobreUI(-1);
+            ultimaPos = pos;
+        }
+        else if (Input.GetMouseButton(1) && arrossegantRatoli)
+        {
+            Girar(pos - ultimaPos);
+            ultimaPos = pos;
+        }
+        else if (Input.GetMouseButtonUp(1)) arrossegantRatoli = false;
+
         float roda = Input.mouseScrollDelta.y;
         if (Mathf.Abs(roda) > 0.01f && !SobreUI(-1)) CanviarZoom(1f + roda * 0.1f);
     }
@@ -177,7 +220,7 @@ public class GlobusControl : MonoBehaviour
         DestinoScript d = DestinoMesProper(pos);
         if (d == null) return;
         VuelosApi api = FindFirstObjectByType<VuelosApi>();
-        if (api != null) api.SeleccionarDestino(d.iata);
+        if (api != null) api.SeleccionarDestinoDesdeGlobus(d.iata);
     }
 
     void AplicarRotacio()
