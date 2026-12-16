@@ -6,9 +6,9 @@ Solo para entenderlo (no se entrega, salvo que se decida lo contrario). Para el 
 
 | Fichero | Qué hace |
 |---|---|
-| `api/api.py` | **Única API** (puerto 8001) para Unity y para el panel. Carga `MAD17.csv`, entrena al arrancar los 7 modelos + validación cruzada (~20 s) y expone los endpoints de Unity y los de Estrategia 1 fusionados, con un estado de modelo compartido (reentrenar desde el panel cambia el modelo de Unity). Convierte la ciudad en lat/lon con `datasets/destinos.csv` y calcula el arco Madrid→destino (círculo máximo). Guarda los vuelos registrados en `api/registro.json` (se crea al registrar; está en `.gitignore`). |
+| `api/api.py` | **Única API** (puerto 8001) para Unity y para el panel. Carga `MAD17.csv` (`procesar_csv_bytes` autodetecta separador `,` o `;` y limpia espacios en columnas), entrena al arrancar los 7 clasificadores + validación cruzada + un `RandomForestRegressor` (`price_model`) para estimar `Avg. Base Fare(USD)` (~20 s) y expone los endpoints de Unity y los de Estrategia 1 fusionados, con un estado de modelo compartido (reentrenar desde el panel cambia el modelo de Unity). Convierte la ciudad en lat/lon con `datasets/destinos.csv` y calcula el arco Madrid→destino (círculo máximo). Guarda los vuelos registrados en `api/registro.json` (se crea al registrar; está en `.gitignore`). |
 | `datasets/destinos.csv` | `iata,lat,lon`: MAD + los destinos con coordenadas (295 líneas de datos). Con el MAD17 real, `/destinos` devuelve **292** destinos (97,59 % de los pasajeros); 1724 de los 2016 códigos siguen sin coordenadas. |
-| `streamlit/panel_vuelos.py` | **Único panel** Streamlit (puerto 8501; `cd streamlit && streamlit run panel_vuelos.py`). Solo habla con la API. Páginas: Quiénes somos, Estadísticas, Control del modelo, Predicción, Vuelos registrados (auto-refresco 3 s, incluye los vuelos de Unity). |
+| `streamlit/panel_vuelos.py` | **Único panel** Streamlit (puerto 8501; `cd streamlit && streamlit run panel_vuelos.py`). Solo habla con la API. Páginas: Quiénes somos (sin `subtitulo`), Estadísticas, Control del modelo, Predicción (dos modos: predecir cabina desde tarifa base o estimar tarifa base/total desde cabina), Vuelos registrados (auto-refresco 3 s, incluye los vuelos de Unity) y Asistente IA. |
 | `api/faltan_destinos.py` | `python faltan_destinos.py [ruta/MAD17.csv]` (por defecto `datasets/MAD17.csv`): lista los códigos del MAD17 sin coordenadas, ordenados por pasajeros. |
 | `api/geo_ollama.py` | `python geo_ollama.py [--max 50] [--dry-run] [ruta/MAD17.csv]`: para los códigos sin coordenadas (los de más pasajeros primero) pregunta a Ollama (mismo cliente OpenAI→Ollama, `llama3.2`, que `/xat`) la lat/lon en JSON estricto, la valida y la guarda en `datasets/destinos_ollama.csv` (`iata,lat,lon,fuente=ollama`). Es idempotente (no repite los ya guardados) y a mano, no al arrancar la API. Se rechaza lo no numérico, fuera de rango, (0,0) y lo que queda a más de 4000 km del centroide de los destinos con coordenadas de su `Destination Region Name`; los rechazados solo se listan por pantalla. |
 | `datasets/destinos_ollama.csv` | Coordenadas generadas por Ollama. `api.py` lo lee después de `destinos.csv` y **nunca** pisa un código de `destinos.csv`. **Son aproximadas y no verificadas** (un modelo de 3B falla a menudo en ciudades poco conocidas: en la primera tanda de 30, 13 salieron mal a ojo y se borraron a mano). |
@@ -16,18 +16,17 @@ Solo para entenderlo (no se entrega, salvo que se decida lo contrario). Para el 
 | `datasets/MAD17.csv` | Dataset (224.729 filas, 2017, origen Madrid). Está en `.gitignore`. |
 | `RAIA_target.png` | Imagen del Image Target para imprimir o enseñar en pantalla. |
 | `unity/Assets/Scripts/GeoUtil.cs` | lat/lon ↔ punto de la esfera (radio 1, lat 0 / lon 0 hacia la cámara), rotación para poner una ciudad delante con el norte arriba y puntos del arco de la ruta. |
-| `unity/Assets/Scripts/GlobusScript.cs` | Genera el globo (esfera UV con textura equirectangular), pone los marcadores de destino y dibuja las rutas como arcos (`LineRenderer`). |
-| `unity/Assets/Scripts/GlobusControl.cs` | Gestos: arrastrar para girar, pellizcar para zoom (x0,5–x3), tocar para elegir la ciudad visible más cercana al dedo. En RA el globo siempre mira a la cámara. |
+| `unity/Assets/Scripts/GlobusScript.cs` | Genera el globo (esfera UV con textura equirectangular), pone los marcadores de destino, dibuja las rutas como arcos (`LineRenderer`) y actualiza su color (`CanviarColorRutes`). |
+| `unity/Assets/Scripts/GlobusControl.cs` | Gestos estables para RA: **1 dedo** mantiene el globo estático y solo toca para elegir la ciudad más cercana (`SeleccionarDestinoDesdeGlobus`); **2 dedos** arrastran para girar y pellizcan para zoom (x0,5–x3). En Editor/PC: clic izquierdo toca, clic derecho arrastra para girar y rueda para zoom. `mirarCamera` desactivado por defecto (evita vibraciones con Vuforia). |
 | `unity/Assets/Scripts/DestinoScript.cs` | Datos de cada marcador de ciudad (IATA, nombre, lat, lon). |
 | `unity/Assets/Scripts/PanellArrossegable.cs` | Panel inferior arrastrable (plegado / abierto) del móvil. |
 | `unity/Assets/Scripts/ZonaSegura.cs` | Ajusta la UI a `Screen.safeArea` (notch, barra de navegación). |
-| `unity/Assets/Scripts/VuelosApi.cs` | Cliente HTTP: conexión (`/estat`), destinos (globo + lista del panel), detalle, trayectoria, predice, registra y pinta el historial. Normaliza la URL escrita (añade `http://`) y guarda URL y último destino en `PlayerPrefs`. |
+| `unity/Assets/Scripts/VuelosApi.cs` | Cliente HTTP: conexión (`/estat`), destinos (globo + lista del panel), detalle con precios medios por aerolínea (`TextoAerolineas`), trayectoria, modo dual de predicción (`DropdownModo`: cabina por precio o precio por cabina con `DropdownCabina`, llamando a `/predecir` y `/predecir_aerolineas`), registra, colorea el arco (amarillo = Premium, azul/cian = Turista) y pinta el historial. Normaliza la URL escrita (añade `http://`) y guarda URL y último destino en `PlayerPrefs`. |
 | `unity/Assets/Editor/CrearEscenaVuelos.cs` | Menús `RAIA > Crear escena vuelos` y `Crear escena vuelos AR`: crean prefabs, escena, UI móvil, referencias y la estructura Vuforia. |
 | `unity/Assets/Textures/terra_nasa.jpg` | Textura de la Tierra 2048×1024, NASA Blue Marble (dominio público). |
 | `unity/` | Proyecto Unity 6 (único): scripts, textura, escenas `Vuelos` y `VuelosAR`, Vuforia 11.4.4 y JsonNet. Hay que volver a añadirlo en Unity Hub desde esta ruta. |
-| `unity/Assets/Tests/PlayMode/` | Tests de PlayMode: URL (`ConnexioTests`), geometría del globo (`GlobusTests`) y escenas (`VuelosPlayTests`, los `AmbApi` necesitan la API en 8001). |
-| `api/tests/test_api.py` | 23 tests de pytest de la API con el MAD17 real (`python -m pytest api/tests`). |
-| `streamlit/tests/test_panel.py` | 10 tests `AppTest` del panel; necesitan la API en 8001 (`python -m pytest streamlit/tests`). |
+| `unity/Assets/Tests/PlayMode/` | 17 tests de PlayMode headless (`ConnexioTests`, `GlobusTests` y `VuelosPlayTests`; los `AmbApi` necesitan la API en 8001). |
+| `api/tests/test_api.py` y `streamlit/tests/test_panel.py` | Suite pytest con el MAD17 real: **82 passed, 5 skipped** (`python -m pytest api/tests` y `python -m pytest streamlit/tests` con la API en 8001). |
 
 ## Arquitectura
 
@@ -46,9 +45,10 @@ Unity envía datos por HTTP, la API los procesa con el modelo y Streamlit los vi
 |---|---|---|
 | GET | `/estat` | Comprobación de que el servidor está vivo (`"estat":"ok"`) |
 | GET | `/destinos` | Ciudades con lat/lon, pasajeros y % premium |
-| GET | `/destinos/{iata}` | Valores típicos (tarifa, tasas, aerolíneas) para precargar el formulario |
+| GET | `/destinos/{iata}` | Valores típicos (tarifa, tasas, aerolíneas), `region` y `precios_aerolineas` (lista de `{aerolinea, tarifa_media, tarifa_min, tarifa_max, tarifa_turista, tarifa_premium}`) para precargar el formulario y mostrar precios al tocar el destino |
 | GET | `/trayectoria/{iata}?puntos=40` | Puntos `[lon, lat]` del arco Madrid → destino (mismo formato que OpenRouteService) |
 | POST | `/predecir` | Entrada `{destino, aerolinea, escalas, mes, tarifa_base, tasas, pasajeros, cuota_aerolinea}` (los tres últimos opcionales: si faltan, se usan los típicos del destino). Salida `{prob_premium, umbral, clase: "PREMIUM"\|"DISCOUNT_COACH"}` |
+| POST | `/predecir_aerolineas` | Evalúa todas las aerolíneas principales de un destino en modo cabina (`tarifa_base`, devuelve `{modo: "cabina", umbral, clase_global, aerolineas}`, con `clase_global` = `"PREMIUM"` si alguna aerolínea es Premium o `"DISCOUNT_COACH"` si no) o en modo precio (`cabina` `0`/`1`, devuelve `{modo: "precio", cabina, clase_global, precio_base_estimado, precio_total_estimado, precio_base_min, precio_base_max, aerolineas}`) |
 | POST | `/registrar` | Lo mismo que `/predecir` y lo guarda en `registro.json` |
 | GET | `/historial` | Vuelos registrados (los lee también el panel) |
 | DELETE | `/historial` | Borra el historial |
@@ -67,25 +67,25 @@ Misma forma de petición y respuesta que en el backend original de Xavier (borra
 | `POST /predecir_vuelo` | JSON `{base_fare?, cabina?, taxes, stops, passengers, airline_share, region, airline, month}` | Con `base_fare`: `{modo: "cabina", clasificacion, prediccion_binaria, probabilidad, umbral_optimo, auc_rf, explicacion}`. Con `cabina` (`0` o `1`, sin `base_fare`): `{modo: "precio", cabina, precio_base_estimado, precio_total_estimado, explicacion}`. Es el `POST /predecir` de Xavier, renombrado porque `/predecir` es el de Unity |
 | `POST /grafico` | JSON `{tipo_grafico, vuelo:{...}}` | `{imagen_b64, intro, interpretacion, (tabla), (auc_mean/auc_std/f1_mean/f1_std)}` |
 
-`tipo_grafico` válidos: `roc_sensibilidad`, `comparativa_modelos`, `matriz_importancia`, `heatmap`, `cross_validation`. `clasificacion` es `"CABINA PREMIUM (1)"` o `"DISCOUNT COACH (0)"`. Detalles: se entrenan 7 modelos al arrancar (~20 s); el estado vive en memoria y es único para todos los endpoints; en `/predecir_vuelo` `region`/`airline` desconocidos se mapean a 0 sin error (en el `/predecir` de Unity, aerolínea desconocida da 400).
+`tipo_grafico` válidos: `roc_sensibilidad`, `comparativa_modelos`, `matriz_importancia`, `heatmap`, `cross_validation`. `clasificacion` es `"CABINA PREMIUM (1)"` o `"DISCOUNT COACH (0)"`. Detalles: se entrenan 7 clasificadores y un `RandomForestRegressor` (`price_model`) al arrancar (~20 s); el estado vive en memoria y es único para todos los endpoints; en `/predecir_vuelo` `region`/`airline` desconocidos se mapean a 0 sin error (en el `/predecir` de Unity, aerolínea desconocida da 400).
 
 ### Modelo común (Estrategia 1)
 
-`Premium_Cabin = Cabin Class != 'Discount Coach'` (target). Variables, en este orden: `Avg. Base Fare(USD)`, `Taxes_USD`, `Num_Stops`, `Passengers`, `Airline Share`, `Region_Code`, `Airline_Code`, `Month` (sin `Cabin Class`, ingresos ni `PPDEW`, para evitar data leakage). Muestra estratificada de 30.000 filas, split 70/30 (`random_state=42`), `StandardScaler`, `RandomForestClassifier(n_estimators=100, criterion='entropy', max_depth=10, random_state=1)` y umbral de Youden. El `MAD17.csv` lleva cada fila entre comillas dobles y decimales con coma; la carga de la API lo limpia.
+`Premium_Cabin = Cabin Class != 'Discount Coach'` (target). Variables, en este orden: `Avg. Base Fare(USD)`, `Taxes_USD`, `Num_Stops`, `Passengers`, `Airline Share`, `Region_Code`, `Airline_Code`, `Month` (sin `Cabin Class`, ingresos ni `PPDEW`, para evitar data leakage). Muestra estratificada de 30.000 filas, split 70/30 (`random_state=42`), `StandardScaler`, `RandomForestClassifier(n_estimators=100, criterion='entropy', max_depth=10, random_state=1)` y umbral de Youden. Además se entrena un `RandomForestRegressor` (`price_model`) para estimar `Avg. Base Fare(USD)` a partir de `Premium_Cabin` y las 7 variables de vuelo restantes. `procesar_csv_bytes` autodetecta el separador (`,` o `;`), limpia comillas dobles, decimales con coma y espacios en los nombres de columna.
 
 ## Flujo de una petición (clic en NYC)
 
-1. Clic → `DestinoScript.OnMouseDown` → `VuelosApi.SeleccionarDestino("NYC")`.
-2. `GET /destinos/NYC` → JSON con aerolíneas y valores típicos → se rellenan desplegable y tarifa.
+1. Toque con 1 dedo en el globo (`GlobusControl` → `VuelosApi.SeleccionarDestinoDesdeGlobus("NYC")`, sin girar el globo) o selección en la lista del panel (`SeleccionarDestino("NYC")`, que sí gira el globo).
+2. `GET /destinos/NYC` → JSON con `region`, aerolíneas, `precios_aerolineas` y valores típicos → se rellenan desplegable, tarifa y la lista de precios medios por aerolínea (`TextoAerolineas`).
 3. `GET /trayectoria/NYC?puntos=40` → `coordinates` → un `PuntoRuta` por punto, colocado con `GeoUtil`.
-4. Predecir → `POST /predecir` (JSON con Newtonsoft + `UploadHandlerRaw`) → la UI muestra PREMIUM o TURISTA.
+4. Predecir → en modo cabina llama a `POST /predecir` y `POST /predecir_aerolineas` (muestra PREMIUM/TURISTA por aerolínea y colorea el arco en amarillo si alguna aerolínea da Premium, o azul/cian si todas dan Turista); en modo precio llama a `POST /predecir_aerolineas` con `cabina` (`0`/`1`) y muestra la tarifa base/total estimada y por aerolínea.
 5. Registrar → `POST /registrar`; Ver historial → `GET /historial` y dibuja cada trayectoria (amarillo = premium, azul = turista).
 
 ## Pruebas realizadas
 
-**Tras la fusión (MAD17 real):**
-- `python -m pytest api/tests`: 23 tests, pasan.
-- `python -m pytest streamlit/tests`: 10 tests (`AppTest`), pasan con la API en 8001.
+**Estado actual (MAD17 real):**
+- `python -m pytest api/tests` + `python -m pytest streamlit/tests` (con la API en 8001): **82 passed, 5 skipped**.
+- Unity PlayMode headless (`ConnexioTests`, `GlobusTests`, `VuelosPlayTests`, con la API en 8001): **17/17 passed**.
 
 **Antes de la fusión (MAD17 real, 225 y 292 destinos):**
 - 1800 → PREMIUM (0,925), 250 → DISCOUNT_COACH (0,143) para NYC; LON, MIA y BUE también correctos. `/trayectoria/NYC` = 5768 km, 40 puntos. `/registrar` ×2 y `/historial` OK. `/destinos` → 292 destinos (97,59 % de pasajeros).
@@ -95,7 +95,6 @@ Misma forma de petición y respuesta que en el backend original de Xavier (borra
 
 ## Lo que NO está probado
 
-- **Tests de PlayMode de Unity tras la fusión:** hay que volver a ejecutarlos contra la API fusionada (el C# no se ha modificado, pero no se ha recompilado ni corrido de nuevo).
 - Prueba conjunta a mano con Unity abierto (registrar en Unity y ver el vuelo en el panel) y reentrenar con un CSV distinto del MAD17 y comprobar Unity después: no se ha hecho a mano.
 - Los ficheros originales de Xavier (`estrategia1_*`) se borraron del repo (siguen en el historial de git y en su Drive).
 - Render con cámara (se corrió `-nographics`), clics reales con ratón/táctil, Vuforia con cámara real (falta licencia y aceptar el Developer Agreement), build Android y móvil.

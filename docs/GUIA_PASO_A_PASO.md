@@ -17,7 +17,7 @@ Arquitectura: `[Unity App - Android] ⇄ [API REST - Python] ⇄ [Streamlit App]
    source .venv/bin/activate      (en Windows: .venv\Scripts\activate)
    ```
    Para el asistente IA instala y arranca Ollama (una vez): `ollama pull llama3.2` y `ollama serve` (puerto 11434). Sin Ollama todo lo demás funciona; solo `/xat` y la página *Asistente IA* dan error 502.
-3. Arranca la API (tarda unos 20 s porque entrena 7 modelos y la validación cruzada al arrancar):
+3. Arranca la API (tarda unos 20 s porque entrena al arrancar los 7 clasificadores, validación cruzada y el `RandomForestRegressor` de precios; autodetecta CSVs con `,` o `;`):
    ```
    cd api && uvicorn api:app --host 0.0.0.0 --port 8001 --reload
    ```
@@ -31,7 +31,7 @@ Arquitectura: `[Unity App - Android] ⇄ [API REST - Python] ⇄ [Streamlit App]
    ```
    cd streamlit && streamlit run panel_vuelos.py
    ```
-   Se abre en `http://localhost:8501`. Páginas: *Quiénes somos*, *Estadísticas*, *Control del modelo*, *Predicción* y *Vuelos registrados*. En la barra lateral puedes cambiar la URL de la API (por defecto `http://127.0.0.1:8001`).
+   Se abre en `http://localhost:8501`. Páginas: *Quiénes somos*, *Estadísticas*, *Control del modelo*, *Predicción* (con selector de modo: predecir cabina desde tarifa base o estimar tarifa base/total desde cabina), *Vuelos registrados* y *Asistente IA*. En la barra lateral puedes cambiar la URL de la API (por defecto `http://127.0.0.1:8001`).
 7. Comprueba la integración: registra un vuelo desde Unity (o desde *Predicción* en el panel) y mira *Vuelos registrados*: se actualiza solo cada 3 s. El historial se guarda en `registro.json` junto a `api.py`.
 8. Reentrenar: en *Control del modelo* elige el tamaño de muestra (o sube un CSV) y reentrena. El modelo de Unity cambia con él, porque comparten estado.
 
@@ -50,17 +50,18 @@ La primera respuesta tarda más (carga del modelo en CPU). Es el patrón de clas
 ### Pruebas automáticas
 
 ```
-python -m pytest api/tests          # 23 tests, usan el MAD17 real
-python -m pytest streamlit/tests    # 10 tests (AppTest); necesitan la API en marcha en 8001
+python -m pytest api/tests
+python -m pytest streamlit/tests    # necesitan la API en marcha en 8001
 ```
 
-Los 3 tests de PlayMode de Unity (`unity/Assets/Tests/PlayMode/`, con la API en 8001) pasaron antes de la fusión; hay que volver a ejecutarlos.
+Suite Python (`api/tests` + `streamlit/tests`): **82 passed, 5 skipped**.
+Tests de PlayMode de Unity headless (`ConnexioTests`, `GlobusTests`, `VuelosPlayTests` en `unity/Assets/Tests/PlayMode/`, con la API en 8001): **17/17 passed**.
 
 ---
 
 ## Parte B. Unity: mapa, puntos, trayectoria y llamadas a la API (sin RA todavía)
 
-> **Versión actual:** la app ya no usa el mapa plano de tiles OSM ni el chat: muestra un globo 3D (textura NASA, `GlobusScript` + `GlobusControl`) con la UI para móvil (panel inferior arrastrable con la lista de destinos). Todo lo monta el menú **RAIA > Crear escena vuelos** / **Crear escena vuelos AR**. Los pasos B1-B3 de abajo describen cómo se hizo la primera versión a mano, con lo visto en clase.
+> **Versión actual:** la app ya no usa el mapa plano de tiles OSM ni el chat: muestra un globo 3D (textura NASA, `GlobusScript` + `GlobusControl`, con `mirarCamera = false` por defecto para evitar vibraciones en RA) y UI móvil (panel inferior arrastrable con la lista de destinos, `DropdownModo` para predecir cabina por precio o deducir precio por cabina con `DropdownCabina`, y `TextoAerolineas` con precios medios y resultados por aerolínea). Controles: **1 dedo** toca ciudades sin girar el globo; **2 dedos** giran y pellizcan para zoom (en Editor/PC: clic izquierdo toca, clic derecho arrastra para girar, rueda zoom). Al predecir, el arco se colorea en amarillo (Premium) o azul/cian (Turista). Todo lo monta el menú **RAIA > Crear escena vuelos** / **Crear escena vuelos AR**. Los pasos B1-B3 de abajo describen cómo se hizo la primera versión a mano, con lo visto en clase.
 
 ### B0. Atajo: proyecto ya montado
 
@@ -102,7 +103,7 @@ La carpeta `unity/` es un proyecto Unity 6 (Universal 3D) ya creado con `JsonNet
 
 ## Parte C. RA con Vuforia
 
-**Atajo (ya hecho en `unity/`):** el paquete Vuforia 11.4.4 está instalado y la escena `Assets/Scenes/VuelosAR.unity` (menú **RAIA > Crear escena vuelos AR**) tiene el ARCamera, el ImageTarget con `RAIA_target.png`, y `MapaRoot` como hijo del target (rotación X = 90, escala 1/8). Te falta solo:
+**Atajo (ya hecho en `unity/`):** el paquete Vuforia 11.4.4 está instalado y la escena `Assets/Scenes/VuelosAR.unity` (menú **RAIA > Crear escena vuelos AR**) tiene el ARCamera, el ImageTarget con `RAIA_target.png`, y el `Globus` como hijo del target (`mirarCamera = false` por defecto para evitar vibraciones en el tracking). Te falta solo:
 
 1. Aceptar el *Vuforia Developer Agreement* (Vuforia te lo pide al hacer Play).
 2. ARCamera → *Open Vuforia Engine configuration* → *Add license* → copiar la licencia del portal (https://developer.vuforia.com/develop/licenses) y pegarla. **No la escribas en ningún fichero que se entregue.**
